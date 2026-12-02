@@ -12,7 +12,7 @@ Done:
 - Branch protection proven: a direct push to `main` was rejected by the server
   (evidence: [rejection screenshot](evidence/branch-protection-rejection.png))
 - Design doc sections 1 to 4 merged (PR #16 for sections 1 and 2, PR #22 for section 4)
-- Architecture diagram pass 1 (streaming path) merged; pass 2 is ticket #27
+- Architecture diagram pass 1 (streaming path) merged; pass 2 merged later (PR #52, ticket #27)
 - Terraform state buckets for dev and prod
 - Terraform skeleton for dev and prod (PR #24): own state bucket per env, google provider pinned to ~> 7.0, fmt, validate and plan pass
 - Region check for asia-south1 (PR #26, issue #25), recorded in design doc section 4.5
@@ -24,6 +24,8 @@ Done:
 - Budget alerts confirmed in the billing console for both projects (27 Oct)
 - First Terraform resources in dev (issue #48, PR #49): modules storage, bigquery and iam; 9 resources in asia-south1 (2 buckets, 3 datasets, 1 service account, 3 API enablements); checked with gcloud and bq; the second plan said No changes
 - `make teardown-dev` (scripts/teardown-dev.sh): dev only, refuses if TF_VAR_ or tfvars could override the project; refused a fake override in a test; destroyed 9 and re-applied 9 from empty; the state bucket and the 3 enabled APIs were untouched
+- Architecture diagram pass 2 (PR #52, issue #27): CDC, FX batch, BigQuery, dbt, Composer and serving; 14 new boxes and arrows 8 to 24 are listed in design doc section 4.6; arrows 14 and 17 are undecided on purpose (open questions 1 and 10)
+- Week 1 close-out check (read-only, right after PR #52): 8 open issues (the epics), 9 files in docs/adr (template plus 8 ADRs), 0 rows still saying Not written in the design doc, 9 resources in the dev state, second plan exit code 0 (No changes), labels env, owner and project seen on a bucket and a dataset in the cloud. The Week 1 deliverables are done.
 
 Broke and how I fixed it:
 - Labelled the wrong GCP project (`My First Project`) on the first attempt. Fixed by
@@ -85,6 +87,44 @@ Metrics captured:
 - Budgets: dev INR 1,500 per month, prod INR 500 per month (provisional until cost model)
 
 Next week:
-- Design doc: sections 5 to 8 are done; re-check the small section 1 gaps
-- Architecture diagram pass 2 (issue #27)
-- INR cost model
+- Week 1 is closed. The open items are in the Week 2 section below (INR cost model and the rest).
+
+## Week 2 (started late October 2026)
+
+Goal: sources and batch ingestion. Event simulator with a ground-truth log first (guide sections 8.1 and 18).
+
+Done:
+- Simulator part 1 (PR #54, issue #53): pure event builder with a fixed seed, UUID event_id and UTC times; 13 tests
+- Simulator part 2 (PR #56, issue #55): send plan with duplicate, late, very late and malformed events, and one ground-truth log line per send
+- Simulator part 3 (PR #58, issue #57): command-line runner that writes sends.jsonl and ground_truth.jsonl; it refuses to overwrite without --force; 11 tests
+- Real run (seed 7, 1000 events, temporary folder outside the repo): 1019 sends in both files with equal line counts; the non-duplicate kinds add up to 1000 (valid 964, late 24, very_late 5, malformed 7) and there are 19 duplicates; sends.jsonl has no kind field; a rerun with --force gave identical SHA-256 checksums
+- 39 simulator tests pass on main (2 Dec 2026)
+
+### Gap: project paused for about one month
+- What happened: I did not work on the project from about 28 Oct to 2 Dec 2026.
+- State at the pause: simulator part 3 was written but not committed (two untracked files on branch feature/57-simulator-runner-files, issue #57 open). Nothing was lost.
+- Restart check (2 Dec, read-only): the GitHub login, the gcloud login and ADC all worked; I read the repo state and the open issues; 39 tests passed.
+- Impact: my notes say the free trial ends about 21 Jan 2027 (not confirmed in Billing yet), about 7 weeks away, and the guide plan has about 7 weeks left (rest of Week 2, then Weeks 3 to 8).
+- Working time from now: about 4 hours per day (days per week not fixed yet). Re-planning Weeks 3 to 8 against the trial end date is the next planning step.
+- Prevention: at the end of every session, commit work in progress to its branch and push it, even if it is unfinished.
+
+Decisions made:
+- Default fate rates: malformed 0.5 percent, late 3 percent, very late 0.5 percent (extra, for the 15 minutes late drill), duplicate 1.5 percent. Late and duplicate are inside the guide ranges (2 to 5 and 1 to 2 percent).
+- The default start time is fixed (2026-10-27T10:00:00Z), so the real clock never changes the output and the same arguments give byte-identical files.
+- sends.jsonl hides the fate (kind). Only ground_truth.jsonl has it, because a real sender never knows its own fate.
+- The Week 3 accounting check counts log lines, not event IDs, because a broken message may have no readable event_id.
+
+Metrics captured:
+- Simulator tests: 39 passed on main (2 Dec 2026).
+- Real run, seed 7 and 1000 events: 1019 sends (964 valid, 24 late, 5 very late, 7 malformed, 19 duplicates).
+- Billing check (credit left, exact trial end date, cost of the last 30 days): not read yet, TBD.
+- Trial expiry: about 21 Jan 2027 (confirm exact date in Billing).
+
+Next:
+- Billing check in the console, before any paid resource is created
+- Re-plan Weeks 3 to 8 against the trial end date (cut order from the guide: Dataplex extras, Looker polish, Debezium; never cut tests, CI/CD, runbook or failure drills)
+- INR cost model (open question 9)
+- Pin tool versions (ruff, black, pytest) in the repo so CI can rebuild .venv
+- Design doc: re-check the small section 1 gaps (not re-checked yet)
+- Simulator: pacing against a real clock and burst mode, as separate tickets
+- Postgres order generator, then the FX rates DAG on local Docker Airflow (match the Composer Airflow version) and the FX data contract
