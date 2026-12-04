@@ -11,4 +11,5 @@ __pycache__/
 *.json.key
 target/
 logs/
+airflow/data/
 .DS_Store
