@@ -1,0 +1,52 @@
+# ADR-009: Lean scope and deliberate deviations from the guide
+- Status: accepted
+- Date: 2026-12-04
+
+## Context
+The free trial credit ends about 21 Jan 2027, about 48 days after this decision. I work about 4 hours a day, 6 days a week. The guide assumes 8 weeks of steady work and a full scope. I also use a limited number of mentor messages per ticket. The core path (streaming, dbt, Airflow, CI/CD, tests, runbook) must not be cut. Every deviation from the guide is written here so it is not hidden, and I say it openly in interviews.
+
+## Options considered
+| Option | Pros | Cons |
+|---|---|---|
+| Follow the full guide | Matches the guide and its definition of done | Does not fit the trial window and my message budget; risk of an unfinished project |
+| Lean scope with every cut recorded | Fits the window; keeps the core path; honest | The result is smaller than the guide; some interview stories are missing |
+| Cut harder (drop CDC or governance) | Even more time | Loses the CDC and PII stories that interviews ask about |
+
+## Decision
+Lean scope, with these records.
+
+Kept:
+- Streaming: Pub/Sub, Spark, dedupe, watermark, dead letter, Bronze and Silver Iceberg, restart test. Windowed streaming funnel aggregates only if time is left; fct_events_funnel_hourly is still built by dbt over Silver.
+- CDC: Datastream, customers and orders only; SCD2 dim_customer in dbt.
+- Batch: FX job (done) and one Spark lab, the skew lab.
+- Orchestration: FX DAG (done), dbt DAG, backfill DAG, one hourly freshness check.
+- Governance: policy tags with a masked-vs-raw demo; data contracts validated in CI.
+- Drills 1 and 2 of the guide: kill the streaming job, send 1,000 malformed events.
+- Looker Studio dashboard and a prod environment in a cheap form (see below).
+
+Cut from the guide:
+- Payments, order_items and products tables in the order generator and CDC
+- Small-files lab and the silver_compaction_daily DAG
+- streaming_job_watchdog DAG (the restart drill is done by hand)
+- Dataplex scans and lineage (guide cut order: Dataplex extras first)
+- Schema-evolution demo (coupon_code)
+- Drills 5, 6 and 7 of the guide's list
+- Debezium (guide cut order)
+- 30-day backfill reduced to 7 days. Guide requirement F6 says 30. I say this openly.
+
+Stretch, not committed: drills 3 and 4 (break a DAG task midway; delete a Silver partition and restore it with the backfill DAG). The guide says never to cut them. They are free and local, so they come back if Block 5 has time.
+
+Dashboard owner split: I own the Gold tables, the SQL, the table contract, access rules and explaining every number. A friend (UI/UX designer) owns layout, charts, colours, filters and labels. He gets read-only access to the Gold dataset only. The tool stays Looker Studio. Not started until I ask. README and interviews say: I built the platform and Gold tables; a friend designed the dashboard layout.
+
+Prod split (shape, not priced): always on are the BigQuery Gold datasets, the dashboard, the FX batch path and a scheduled dbt build. Demo windows only: the streaming Spark cluster, Datastream and Cloud SQL, switched on and off with Terraform and teardown scripts. If the FX path moves from Composer to Cloud Scheduler plus Cloud Run jobs (guide 20.1 fallback), ADR-005 needs an amendment.
+
+Option B, a continuously refreshing funnel after the trial, is a wish with a decision gate, not a plan. It needs an always-on streaming cluster and a host that keeps running the simulator, which the guide does not have. Nothing is priced yet. Gate: in Block 2 I read the official Mumbai INR pricing pages, then choose between B and option A (the dashboard shows the last demo run with a "last refreshed" label).
+
+## Consequences
+- Easier: the plan fits about 41 working days with a buffer; the core path is protected.
+- Harder: cutting order_items and products conflicts with guide 8.4 (fct_orders is defined at order-item grain; dim_product comes from the products table). Open decision for Block 3: define fct_orders at order grain and generate dim_product from the clickstream product_id, or add the tables back.
+- Harder: payments is cut, so refunds in fct_daily_revenue must come from the refunded order status. Open decision for Block 3.
+- Harder: with no compaction job, the streaming trigger of 30 seconds will leave many small files. I will measure and write down the file count, but I will not fix it.
+- Harder: guide definition of done items for the cut parts are not met. The README lists them as out of scope.
+- Not verified: Datastream and Composer prices in INR, Dataproc Serverless in asia-south1, the Pub/Sub Spark connector, the IAM roles Looker Studio needs, and whether Looker Studio itself is free.
+- Revisit: after Block 2 (the INR pricing gate) and at the start of Block 5 (drills 3 and 4).

@@ -128,3 +128,34 @@ Next:
 - Design doc: re-check the small section 1 gaps (not re-checked yet)
 - Simulator: pacing against a real clock and burst mode, as separate tickets
 - Postgres order generator, then the FX rates DAG on local Docker Airflow (match the Composer Airflow version) and the FX data contract
+
+## Week 2 close-out (4 Dec 2026)
+
+Goal: finish sources and batch ingestion, then re-plan the rest of the project against the trial end date.
+
+Done:
+- Postgres order generator (PR #62, issue #61): pure, seeded, customers and orders only; status moves forward only; a customer is deleted only if they have no orders; 11 tests
+- Change-log runner (PR #64, issue #63): writes changes.jsonl with sorted keys, refuses to overwrite without --force; 7 tests
+- FX rates pipeline and DAG on local Docker Airflow 2.11.1 (PR #66, issue #65): validate before write, atomic write, idempotent per date folder; DAG run once against the real API for 2026-12-02 (SUCCESS); DAG is paused
+- FX data contract (PR #68, issue #67): contracts/fx_rates.yaml plus a test that compares it with the code; 5 tests
+- Scope re-plan written down in ADR 009 (this PR)
+
+Broke and how I fixed it:
+- The FX rate for 2026-12-02 changed once between two fetches about 17 hours apart (INR 92.6 to 92.63). Cause not verified. Recorded in the FX contract as "past dates may be restated". Follow-up idea (not a ticket): land raw.json with a fetched_at time and let backfills replay the landed file.
+- import airflow succeeded on my Mac without Airflow installed, because the repo's own airflow/ folder is a namespace package. Check airflow.models instead. The 4 DAG import tests are skipped on the Mac and passed inside the Airflow 2.11.1 container; CI will run them in Block 4.
+- A mentor command block broke because a code fence was nested inside a heredoc. Prevention: no nested fences in copy-paste blocks.
+- Docker Desktop was not running on 4 Dec, so the local Airflow database volume was not deleted. Harmless; delete it the next time Docker is up.
+
+Decisions made (link ADR):
+- Lean scope, deviations from the guide, dashboard owner split, prod split, option B as an unpriced wish: docs/adr/009-lean-scope-and-guide-deviations.md
+- Working time: about 4 hours per day, 6 days per week (about 24 hours per week)
+
+Metrics captured:
+- Tests on main after PR #68: 89 passed, 1 skipped (the skip is the Airflow import test)
+- Order change log, seed 7, 500 changes: customers.delete 31, customers.insert 92, customers.update 51, orders.insert 144, orders.update 182; identical SHA-256 on rerun (1ec0662de2bd0133953fff34416d42bf32443c975baac4182fe9c25a54f1f67a)
+- Billing, read from a screenshot on 3 Dec 2026: credit INR 28,796.63 of INR 28,797; 49 days remaining; cost 1 to 3 Dec INR 0.00; forecast INR 0.00
+- Billing on 4 Dec: not read yet, TBD
+- Trial expiry: about 21 Jan 2027 (not an exact date)
+
+Next week:
+- Read the official INR prices (Mumbai) before any paid resource; then Block 2: Pub/Sub with Terraform, Spark streaming job, dead letter, Bronze and Silver Iceberg, restart test
