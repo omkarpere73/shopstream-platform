@@ -1,0 +1,40 @@
+source: fx_rates
+owner: data-platform
+schema_version: 1
+description: >
+  Daily USD reference exchange rates from the Frankfurter API.
+  Finance uses them to convert revenue to USD.
+expectations:
+  api_url: https://api.frankfurter.dev/v2/rates
+  base: USD
+  quotes: [EUR, GBP, INR]
+  grain: one row per rate_date and quote
+  unique_key: [rate_date, quote]
+  rate_must_be_positive: true
+fields:
+  - name: rate_date
+    type: date
+    required: true
+  - name: base
+    type: string
+    required: true
+  - name: quote
+    type: string
+    required: true
+  - name: rate
+    type: decimal
+    required: true
+    note: written as text and parsed as Decimal, never float
+slas:
+  freshness_minutes: 1560
+  max_null_rate:
+    rate_date: 0
+    base: 0
+    quote: 0
+    rate: 0
+notes:
+  - These are reference rates, not trading quotes.
+  - Past dates may be restated. The rate for 2026-12-02 changed once (INR 92.6 to 92.63). Cause not verified.
+  - A request for a weekend date returned a row dated that day (checked once, Sunday 2026-11-29).
+  - Until a backfill replays the landed raw.json files, a rerun may give different numbers than the original run.
+  - freshness_minutes 1560 is 24 hours plus 2 hours of slack after the 01:00 UTC DAG run. It is my choice, not a measured value.
