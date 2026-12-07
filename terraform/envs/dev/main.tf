@@ -4,7 +4,7 @@ locals {
 }
 
 resource "google_project_service" "apis" {
-  for_each = toset(["bigquery.googleapis.com", "iam.googleapis.com", "storage.googleapis.com"])
+  for_each = toset(["bigquery.googleapis.com", "iam.googleapis.com", "pubsub.googleapis.com", "storage.googleapis.com"])
 
   project = var.project_id
   service = each.key
@@ -19,7 +19,7 @@ module "storage" {
   project_id    = var.project_id
   location      = var.region
   name_suffix   = local.name_suffix
-  purposes      = toset(["bronze", "silver"])
+  purposes      = toset(["bronze", "silver", "deadletter", "checkpoints"])
   force_destroy = true
   labels        = var.labels
 
@@ -45,6 +45,18 @@ module "iam" {
   service_accounts = {
     "pipeline-sa" = "Runs the streaming and batch jobs. No roles yet; roles are added on the resource that needs them."
   }
+
+  depends_on = [google_project_service.apis]
+}
+
+module "pubsub" {
+  source = "../../modules/pubsub"
+
+  project_id        = var.project_id
+  region            = var.region
+  topic_name        = "clickstream-events"
+  subscription_name = "clickstream-events-spark"
+  labels            = var.labels
 
   depends_on = [google_project_service.apis]
 }

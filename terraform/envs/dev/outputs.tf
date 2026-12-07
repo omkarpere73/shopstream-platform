@@ -12,3 +12,13 @@ output "service_account_emails" {
   description = "Service accounts created in this environment."
   value       = module.iam.service_account_emails
 }
+
+output "pubsub_topic_name" {
+  description = "Clickstream topic created in this environment."
+  value       = module.pubsub.topic_name
+}
+
+output "pubsub_subscription_name" {
+  description = "Subscription the Spark job reads from."
+  value       = module.pubsub.subscription_name
+}
