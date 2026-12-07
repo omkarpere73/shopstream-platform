@@ -13,3 +13,5 @@ target/
 logs/
 airflow/data/
 .DS_Store
+
+.venv-spark/
