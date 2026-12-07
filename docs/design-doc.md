@@ -288,6 +288,7 @@ Every non-obvious choice gets an ADR in `docs/adr/` (Context, Options considered
 | ADR-006 | Medallion layout | Accepted | docs/adr/006-medallion-layout.md |
 | ADR-007 | Dev and prod as separate GCP projects | Accepted | docs/adr/007-separate-dev-prod-projects.md |
 | ADR-008 | Dead-letter handling strategy | Accepted | docs/adr/008-dead-letter-handling.md |
+| ADR-009 | Lean scope and deliberate deviations from the guide | Accepted | docs/adr/009-lean-scope-and-guide-deviations.md |
 ## 7. Risks and mitigations
 
 | Risk | Likelihood | Impact | Mitigation |
