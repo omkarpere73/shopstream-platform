@@ -1,0 +1,58 @@
+source: clickstream_events
+owner: data-platform
+schema_version: 2
+description: >
+  Click events sent to Pub/Sub as one JSON object per message.
+  Marketing uses them for the live funnel (product view to purchase).
+expectations:
+  event_types: [page_view, product_view, add_to_cart, checkout_start, purchase]
+  event_time_requires_timezone: true
+  price_must_be_positive: true
+  unknown_fields_allowed: true
+  dedupe_key: event_id
+fields:
+  - name: event_id
+    type: string
+    required: true
+    unique: true
+    note: UUID text
+  - name: event_type
+    type: string
+    required: true
+  - name: event_time
+    type: timestamp
+    required: true
+    note: client time, ISO-8601 with a timezone, used for event-time windows
+  - name: user_id
+    type: string
+    required: true
+    nullable: true
+    note: the key must be present; anonymous sessions send null
+  - name: session_id
+    type: string
+    required: true
+  - name: product_id
+    type: string
+    required: true
+  - name: price
+    type: decimal
+    required: true
+    note: sent as text and parsed as Decimal, never float
+  - name: device
+    type: string
+    required: true
+  - name: country
+    type: string
+    required: true
+  - name: schema_version
+    type: int
+    required: true
+slas:
+  freshness_minutes: 5
+  max_null_rate:
+    user_id: 0.40
+notes:
+  - freshness_minutes 5 is the guide example. Design doc open question 5 (alert at 10 or 5 minutes) is not decided.
+  - Duplicates (about 1.5 percent in the simulator) and late events are expected. The contract does not forbid them; the Spark job handles them.
+  - Messages that break this contract are quarantined, never dropped (ADR-008).
+  - Unknown extra fields are tolerated so a producer can add a field without breaking old consumers.
