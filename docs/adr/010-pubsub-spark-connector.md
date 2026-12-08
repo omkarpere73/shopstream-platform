@@ -27,3 +27,12 @@ The time-box ends early and I fall back if any of these happen: the connector wi
 - Harder: a third-party dependency on the cluster. I must read its licence and source before use, and keep the version pinned.
 - Harder: the first real check costs cluster minutes, so I test everything locally first (ticket #77) and run on the cluster once, prepared.
 - Revisit: at the end of the 2-day time-box, and again if the connector is abandoned or Google ships an official one.
+
+## Amendment (8 Dec 2026): spike result
+- Version: the README install table says 1.0.0, but Ivy found no 1.0.0 for the _2.13 artifact on Maven Central or spark-packages. I read the version list from Maven Central's own metadata file and used the release version. The version that actually resolved is 1.0.1 (read from the Spark jar cache). This is the pinned version. It counted as one version mismatch, not a connector failure.
+- Result on a local Pub/Sub emulator in Docker, Spark 4.1.2, JDK 21: the connector loaded, read the subscription and returned the columns body (binary), messageid and publishtime. One micro-batch of 42 messages went through split_messages: 40 valid, 2 dead letter. This matches the 40 good and 2 malformed messages I published. The Pub/Sub source needs one cast, CAST(body AS STRING), to feed the existing job.
+- Licence: GPL-3.0, as listed on the Scaladex page I read on 8 Dec 2026. Decision: accepted for private run-time use. I fetch it with --packages on my own cluster and do not copy or distribute it. This is not legal advice. For an employer's product I would ask legal first. If GPL is not acceptable, the fallback (Pub/Sub to GCS files) stays.
+- Adoption risk: the page showed 1 contributor, no stars, no forks and no dependents. A single maintainer. The pinned version and the fallback are the mitigation.
+- Open, not verified: after the run, a pull of at most 5 messages returned 5, so at least 5 messages were still on the subscription (the true number is unknown). The README says the connector acknowledges after the next gather, so the last batch may stay unacknowledged when a query ends. This is safe with dedupe on event_id. It must be measured in the restart test.
+- Not tested yet: the connector on a real Dataproc image 3.0 cluster, with the real subscription and the cluster service account.
+- Time-box: not exhausted. The fallback order is unchanged.
