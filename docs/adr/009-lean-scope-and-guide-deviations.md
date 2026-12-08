@@ -50,3 +50,10 @@ Option B, a continuously refreshing funnel after the trial, is a wish with a dec
 - Harder: guide definition of done items for the cut parts are not met. The README lists them as out of scope.
 - Not verified: Datastream and Composer prices in INR, Dataproc Serverless in asia-south1, the Pub/Sub Spark connector, the IAM roles Looker Studio needs, and whether Looker Studio itself is free.
 - Revisit: after Block 2 (the INR pricing gate) and at the start of Block 5 (drills 3 and 4).
+
+## Amendment (8 Dec 2026): price gate dropped
+- Owner decision: time matters more than credit. The trial credit was intact on 3 Dec (INR 28,796.63 of INR 28,797), so work no longer waits for INR price reading before creating paid resources.
+- This replaces the decision gate for option B: costs are now read from Billing after the fact, not estimated before. The choice between option A (the dashboard shows the last demo run with a "last refreshed" label) and option B (a continuously refreshing funnel after the trial) will be made later with real Billing numbers.
+- Still applies: tear down expensive resources at the end of each session (make teardown-dev), read Billing once a day, and keep the budget alerts. Nothing always-on is left running overnight.
+- Risk accepted: an always-on cluster or Cloud SQL instance can burn credit quickly. Teardown and the daily Billing reading are the control.
+- Not verified: the Mumbai prices for Dataproc, Cloud SQL, Datastream and Composer.

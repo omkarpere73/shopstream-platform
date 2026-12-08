@@ -159,3 +159,41 @@ Metrics captured:
 
 Next week:
 - Read the official INR prices (Mumbai) before any paid resource; then Block 2: Pub/Sub with Terraform, Spark streaming job, dead letter, Bronze and Silver Iceberg, restart test
+
+## Week 3 (started 7 Dec 2026)
+
+Goal: the streaming path. Local first (free), then the cloud.
+
+Done:
+- Pure parse, validate and dead-letter functions (PR #74, issue #73); 14 tests, one of them checks the validator against the simulator's own labels on all 1019 sends
+- Clickstream data contract and its test (PR #76, issue #75)
+- Validator wrapped for Spark, valid and dead-letter DataFrames, accounting rule proven on a real DataFrame (PR #78, issue #77); local Spark test setup with Spark 4.1.2, JDK 21 and Python 3.12, chosen from the Dataproc image 3.0 release table
+- Pub/Sub module, dead-letter and checkpoint buckets in Terraform (PR #80, issue #79)
+- ADR 010 for the Pub/Sub connector choice (PR #82, issue #81)
+- Local streaming job with idempotent batch writes and a restart test (PR #84, issue #83)
+- Pub/Sub topic, subscription and 2 buckets applied in dev (issue #85, no code change): plan 5 to add, 0 to change, 0 to destroy; verified in the cloud; a test message was published and pulled; second plan exit code 0
+- Connector spike on a local emulator passed (see the ADR 010 amendment); pinned version 1.0.1
+
+Broke and how I fixed it:
+- Homebrew's python3.12 failed to build a venv (its pyexpat module could not load a symbol from macOS libexpat). Cause not verified. I used the python.org Python 3.12.7 instead.
+- Connector 1.0.0 for _2.13 was not found on Maven Central. I read the version list from Maven Central's metadata file and used that version.
+- My mentor said a pull would return 0 messages after the run; it returned 5 (capped at 5). Treated as an open measurement, not a pass.
+- brew install of openjdk@21 also upgraded 8 shared libraries and ran cleanup; my mentor had not warned me. My main .venv still passed all tests afterwards.
+
+Decisions made (link ADR):
+- Local Spark tests run on the same versions as the cluster image (docs/local-spark.md)
+- No Pub/Sub topic schema, so malformed test messages reach Spark
+- Connector choice, GPL-3.0 accepted for private use, time-box: docs/adr/010-pubsub-spark-connector.md
+- Price gate dropped, time over credit: docs/adr/009-lean-scope-and-guide-deviations.md (amendment)
+
+Metrics captured:
+- Tests on main after PR #84: 110 passed, 8 skipped (the Spark tests skip in the main .venv)
+- Spark tests: 7 passed in 19.93s (Spark 4.1.2, JDK 21, Python 3.12.7)
+- Terraform apply and checks in dev: the whole block took 1m 42s
+- Connector spike, one batch of 42 messages: 40 valid, 2 dead letter; the run took 2m 12s including the first download of 54 jars (about 40 MB)
+- Billing on 8 Dec: not read yet, TBD
+
+Next:
+- Switch the streaming job to the Pub/Sub source (one function) and add dedupe with the 10-minute watermark
+- First Dataproc cluster run with the connector, then the Iceberg write
+- Close issue #85 on GitHub (it has no PR)
