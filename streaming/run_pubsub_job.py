@@ -14,6 +14,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 DEFAULT_INTERVAL_SECONDS = 30
+DEFAULT_DEDUPE_MINUTES = 10
 
 
 @dataclass(frozen=True)
@@ -24,6 +25,7 @@ class JobConfig:
     checkpoint: str
     interval_seconds: int | None  # None means: drain what is there, then stop
     emulator_host: str | None
+    dedupe_delay_minutes: int = DEFAULT_DEDUPE_MINUTES
 
 
 def _positive_int(text: str) -> int:
@@ -45,6 +47,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--interval-seconds", type=_positive_int, default=DEFAULT_INTERVAL_SECONDS)
     parser.add_argument("--once", action="store_true", help="drain the subscription, then stop")
     parser.add_argument("--emulator-host", default=None, help="host:port of a local emulator")
+    parser.add_argument(
+        "--dedupe-minutes",
+        type=_positive_int,
+        default=DEFAULT_DEDUPE_MINUTES,
+        help="drop a repeated event_id seen within this many minutes",
+    )
     return parser
 
 
@@ -57,6 +65,7 @@ def parse_args(argv: Sequence[str] | None = None) -> JobConfig:
         checkpoint=args.checkpoint,
         interval_seconds=None if args.once else args.interval_seconds,
         emulator_host=args.emulator_host,
+        dedupe_delay_minutes=args.dedupe_minutes,
     )
 
 
@@ -73,7 +82,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     stream = read_pubsub(spark, config.project, config.subscription, config.emulator_host)
     query = start_stream_query(
-        stream, config.output, config.checkpoint, interval_seconds=config.interval_seconds
+        stream,
+        config.output,
+        config.checkpoint,
+        interval_seconds=config.interval_seconds,
+        watermark_delay=f"{config.dedupe_delay_minutes} minutes",
     )
     query.awaitTermination()
 

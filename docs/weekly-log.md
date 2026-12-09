@@ -197,3 +197,37 @@ Next:
 - Switch the streaming job to the Pub/Sub source (one function) and add dedupe with the 10-minute watermark
 - First Dataproc cluster run with the connector, then the Iceberg write
 - Close issue #85 on GitHub (it has no PR)
+
+Week 3 (continued), 8-9 Dec 2026: ticket M and ticket #90
+
+Goal:
+- Prove the Pub/Sub source end to end, then dedupe across batches
+
+Done:
+- Pub/Sub source and entry point (ticket M); dedupe on event_id with a 10-minute watermark (#90)
+- Measured the connector's ack behaviour on the local emulator (below)
+
+Broke and how I fixed it:
+- Ticket M: the first emulator run failed inside foreachBatch because the Python workers could not
+  import spark_validation. PYTHONPATH and PYSPARK_PYTHON were not set (conftest.py sets them for
+  tests only). Detection: my tail -15 hid the cause. Fix: set both and save the full log. Contributing
+  factor: pipefail plus a pipe to tail skipped cleanup and left the emulator container running.
+  Prevention: on Dataproc ship the streaming folder explicitly, do not rely on the environment.
+- Live mode: with the default gather mode the job produced no batch in 90 s (lastProgress stuck at
+  batch 0, 0 rows, no exception). Cause: not verified. gatherMode=immediate fixed it. I had assumed
+  live mode worked because --once worked. Prevention: prove each trigger mode before building on it.
+- Acks: I wrote that afterCommit means no loss, from the option name. Measured: a --once run acks
+  nothing with afterCommit (5 then 10 unacked), afterCheckpoint and early ack everything. Live with
+  immediate: batches of 5 and 5, and the last 5 stayed unacked at stop. Why: not verified.
+
+Decisions made (link ADR):
+- Dedupe in the stream on event_id, watermark on arrival time, MERGE later: docs/adr/011-streaming-dedupe.md
+- Scope cut to fit 5 Jan: no buffer days, no Dataplex scans, Looker laid out by a friend, 4 drills
+
+Metrics captured:
+- Ticket M, local emulator: 42 messages gave 40 valid and 2 dead letter, 42 unacked after --once
+- Ack experiment, --once with afterCommit: 15 output rows, 10 distinct event_id after 2 runs
+- Billing on 9 Dec: not read yet, TBD
+
+Next:
+- Run the tests, merge #90, then the first Dataproc cluster run
