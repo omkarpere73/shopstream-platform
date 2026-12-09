@@ -6,13 +6,14 @@ batch again after a failure the result is the same, not doubled. Progress is tra
 checkpoint folder that belongs to this query only. start_stream_query takes any streaming
 DataFrame with a text column named value: a folder of text files (start_query, used by the
 local tests) or Pub/Sub (run_pubsub_job.py, ADR-010). Locations may be local paths or gs://
-URLs. This file does not remove duplicate events: that is the next step.
+URLs. Duplicates are removed by dedupe.py when watermark_delay is set (ADR-011).
 """
 
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
+from dedupe import dedupe_stream
 from locations import Location, join_location
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql.streaming import StreamingQuery
@@ -31,13 +32,19 @@ def make_batch_writer(output: Location, clock: Clock = utc_now) -> BatchWriter:
     """Build the function foreachBatch calls. Same batch_id again means same folders again."""
 
     def write_batch(batch: DataFrame, batch_id: int) -> None:
-        valid, dead = split_messages(batch, RAW_COLUMN, clock())
-        valid.write.mode("overwrite").parquet(
-            join_location(output, "valid", f"batch_id={batch_id}")
-        )
-        dead.write.mode("overwrite").parquet(
-            join_location(output, "dead_letter", f"batch_id={batch_id}")
-        )
+        # Cache the batch: it is read by two writes, and with dedupe it comes out of a stateful
+        # operator that must not run twice for one micro-batch.
+        batch.persist()
+        try:
+            valid, dead = split_messages(batch, RAW_COLUMN, clock())
+            valid.write.mode("overwrite").parquet(
+                join_location(output, "valid", f"batch_id={batch_id}")
+            )
+            dead.write.mode("overwrite").parquet(
+                join_location(output, "dead_letter", f"batch_id={batch_id}")
+            )
+        finally:
+            batch.unpersist()
 
     return write_batch
 
@@ -48,8 +55,15 @@ def start_stream_query(
     checkpoint: Location,
     clock: Clock = utc_now,
     interval_seconds: int | None = None,
+    watermark_delay: str | None = None,
 ) -> StreamingQuery:
-    """Start the query. interval_seconds None means: process what is there, then stop."""
+    """Start the query. interval_seconds None means: process what is there, then stop.
+
+    watermark_delay, for example "10 minutes", turns on dedupe on event_id (dedupe.py).
+    None leaves duplicates in, as the first local tests expect.
+    """
+    if watermark_delay is not None:
+        stream_df = dedupe_stream(stream_df, RAW_COLUMN, watermark_delay)
     writer = stream_df.writeStream.foreachBatch(make_batch_writer(output, clock)).option(
         "checkpointLocation", str(checkpoint)
     )
@@ -67,7 +81,10 @@ def start_query(
     checkpoint_dir: Path,
     clock: Clock = utc_now,
     interval_seconds: int | None = None,
+    watermark_delay: str | None = None,
 ) -> StreamingQuery:
     """Local file source: a folder of text files stands in for Pub/Sub."""
     stream = spark.readStream.format("text").load(str(input_dir))
-    return start_stream_query(stream, output_dir, checkpoint_dir, clock, interval_seconds)
+    return start_stream_query(
+        stream, output_dir, checkpoint_dir, clock, interval_seconds, watermark_delay
+    )

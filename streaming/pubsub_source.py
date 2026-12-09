@@ -2,9 +2,10 @@
 
 read_pubsub returns a streaming DataFrame with one text column named value, the same shape
 the local text source gives, so the rest of the job does not care where lines come from.
-ackMode afterCommit means a message is acknowledged only after the micro-batch that read it
-finished, so a crash replays messages instead of losing them (at-least-once: dedupe is the
-next ticket). Known limit: CAST(body AS STRING) replaces bytes that are not valid UTF-8, so
+Measured on the local emulator (connector 1.0.1): with ackMode afterCommit a one-shot run
+(--once) acks nothing, so every run rereads the backlog, and a replay lands in a NEW
+micro-batch. Delivery is at-least-once: dedupe on event_id is mandatory (dedupe.py, ADR-011).
+Known limit: CAST(body AS STRING) replaces bytes that are not valid UTF-8, so
 a binary payload would not be kept exactly in the dead-letter row.
 """
 
