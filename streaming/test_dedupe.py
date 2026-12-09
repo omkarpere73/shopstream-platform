@@ -101,3 +101,17 @@ def test_new_ids_after_a_replay_still_get_through(spark: SparkSession, tmp_path:
     write_input(input_dir, "part-2.jsonl", first + second)
     run_once(spark, input_dir, output, checkpoint)
     assert counts(spark, output) == (7, 0)
+
+
+def test_very_late_event_is_kept_not_dropped(spark: SparkSession, tmp_path: Path) -> None:
+    """Guards ADR-011: the watermark is on arrival time. An event-time watermark would drop this."""
+    fresh = make_message(str(uuid.uuid4()))
+    late_data = json.loads(make_message(str(uuid.uuid4())))
+    late_data["event_time"] = "2026-12-09T09:40:00+00:00"  # 20 minutes older than the fresh one
+    input_dir, output, checkpoint = tmp_path / "in", tmp_path / "out", tmp_path / "ckpt"
+
+    write_input(input_dir, "part-1.jsonl", [fresh])
+    run_once(spark, input_dir, output, checkpoint)
+    write_input(input_dir, "part-2.jsonl", [json.dumps(late_data)])
+    run_once(spark, input_dir, output, checkpoint)
+    assert counts(spark, output) == (2, 0)
