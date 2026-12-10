@@ -57,3 +57,11 @@ Option B, a continuously refreshing funnel after the trial, is a wish with a dec
 - Still applies: tear down expensive resources at the end of each session (make teardown-dev), read Billing once a day, and keep the budget alerts. Nothing always-on is left running overnight.
 - Risk accepted: an always-on cluster or Cloud SQL instance can burn credit quickly. Teardown and the daily Billing reading are the control.
 - Not verified: the Mumbai prices for Dataproc, Cloud SQL, Datastream and Composer.
+
+## Amendment (10 Dec 2026): deadline and scope cuts agreed on 9 Dec
+- Owner decision: the whole project finishes by 5 Jan 2027, well before the trial ends (about 21 Jan). About 23 working days were left on 9 Dec at 4 to 5 hours a day. There are no buffer days.
+- Calendar (working days, a plan, not measured): streaming until about 15 Dec; CDC and dbt until about 23 Dec; quality and CI/CD until about 30 Dec; hardening, backfill, README and demo until 5 Jan.
+- Failure drills: 4 are now committed, not 2 plus 2 stretch. Kill the streaming job; send 1,000 malformed events; break a DAG task midway; delete a Silver partition and restore it with the backfill DAG. Drills 5, 6 and 7 stay cut.
+- Unchanged and confirmed: Dataplex scans and lineage stay cut (policy tags with masking, dbt tests and the Airflow freshness check stay); the backfill is 7 days, not 30, and I say so openly; the friend lays out the Looker dashboard.
+- Cut order if I slip: first the prod run through CD, then Looker polish. Tests, CI, the runbook and the 4 drills are never cut.
+- Update on a Consequences item: the Pub/Sub Spark connector is now verified on a real Dataproc cluster (ADR-010 amendment of 10 Dec).
