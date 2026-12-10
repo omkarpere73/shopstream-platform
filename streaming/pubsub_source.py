@@ -5,6 +5,8 @@ the local text source gives, so the rest of the job does not care where lines co
 Measured on the local emulator (connector 1.0.1): with ackMode afterCommit a one-shot run
 (--once) acks nothing, so every run rereads the backlog, and a replay lands in a NEW
 micro-batch. Delivery is at-least-once: dedupe on event_id is mandatory (dedupe.py, ADR-011).
+Live queries use gatherMode immediate: with the connector default, a processingTime query
+produced no rows in 90 s on the emulator (ticket #88; cause not verified).
 Known limit: CAST(body AS STRING) replaces bytes that are not valid UTF-8, so
 a binary payload would not be kept exactly in the dead-letter row.
 """
@@ -18,17 +20,26 @@ if TYPE_CHECKING:
 
 SOURCE_FORMAT = "google-pubsub"
 VALUE_COLUMN = "value"
+# Values for the connector's gatherMode option (enum GatherMode: BATCH, IMMEDIATE).
+GATHER_MODES = ("immediate", "batch")
+DEFAULT_GATHER_MODE = "immediate"
 
 
 def build_pubsub_options(
-    project: str, subscription: str, emulator_host: str | None = None
+    project: str,
+    subscription: str,
+    emulator_host: str | None = None,
+    gather_mode: str = DEFAULT_GATHER_MODE,
 ) -> dict[str, str]:
     """Connector options. emulator_host is set only for local runs against the emulator."""
+    if gather_mode not in GATHER_MODES:
+        raise ValueError(f"gather_mode must be one of {GATHER_MODES}, got {gather_mode!r}")
     options = {
         "projectId": project,
         "subscription": subscription,
         "ackMode": "afterCommit",
         "schemaMode": "basic",
+        "gatherMode": gather_mode,
     }
     if emulator_host:
         options["emulatorHost"] = emulator_host
@@ -36,11 +47,15 @@ def build_pubsub_options(
 
 
 def read_pubsub(
-    spark: SparkSession, project: str, subscription: str, emulator_host: str | None = None
+    spark: SparkSession,
+    project: str,
+    subscription: str,
+    emulator_host: str | None = None,
+    gather_mode: str = DEFAULT_GATHER_MODE,
 ) -> DataFrame:
     stream = (
         spark.readStream.format(SOURCE_FORMAT)
-        .options(**build_pubsub_options(project, subscription, emulator_host))
+        .options(**build_pubsub_options(project, subscription, emulator_host, gather_mode))
         .load()
     )
     return stream.selectExpr(f"CAST(body AS STRING) AS {VALUE_COLUMN}")
