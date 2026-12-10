@@ -59,11 +59,29 @@ module "iam" {
 module "pubsub" {
   source = "../../modules/pubsub"
 
-  project_id        = var.project_id
-  region            = var.region
-  topic_name        = "clickstream-events"
-  subscription_name = "clickstream-events-spark"
-  labels            = var.labels
+  project_id         = var.project_id
+  region             = var.region
+  topic_name         = "clickstream-events"
+  subscription_name  = "clickstream-events-spark"
+  subscriber_members = ["serviceAccount:${module.iam.service_account_emails["pipeline-sa"]}"]
+  labels             = var.labels
+
+  depends_on = [google_project_service.apis]
+}
+
+module "dataproc" {
+  source = "../../modules/dataproc"
+
+  enabled               = var.streaming_cluster_enabled
+  project_id            = var.project_id
+  region                = var.region
+  zone                  = "${var.region}-a"
+  cluster_name          = "shopstream-dev-streaming"
+  service_account_email = module.iam.service_account_emails["pipeline-sa"]
+  # Dev only: external IPs so --packages can fetch the connector from Maven Central.
+  # Image 2.2+ defaults to internal IPs, which reach Google APIs but not Maven.
+  internal_ip_only = false
+  labels           = var.labels
 
   depends_on = [google_project_service.apis]
 }

@@ -28,3 +28,13 @@ resource "google_pubsub_subscription" "this" {
     ttl = ""
   }
 }
+
+# Least privilege: subscriber on this one subscription, not on the project.
+resource "google_pubsub_subscription_iam_member" "subscriber" {
+  for_each = toset(var.subscriber_members)
+
+  project      = var.project_id
+  subscription = google_pubsub_subscription.this.name
+  role         = "roles/pubsub.subscriber"
+  member       = each.value
+}
