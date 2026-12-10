@@ -116,3 +116,14 @@ def test_naive_ingestion_time_is_refused(spark: SparkSession) -> None:
     frame = spark.createDataFrame([("x",)], "raw string")
     with pytest.raises(ValueError):
         split_messages(frame, "raw", datetime(2026, 12, 7, 10, 0))
+
+
+def test_message_id_is_carried_into_both_outputs(spark: SparkSession) -> None:
+    from spark_validation import split_messages
+
+    good = next(text for kind, text in simulator_sends() if kind == "valid")
+    frame = spark.createDataFrame([(good, "m1"), ("not json", "m2")], "raw string, mid string")
+    valid, dead = split_messages(frame, "raw", NOW, id_column="mid")
+    assert valid.columns[-1] == "message_id"
+    assert [row.message_id for row in valid.collect()] == ["m1"]
+    assert [row.message_id for row in dead.collect()] == ["m2"]

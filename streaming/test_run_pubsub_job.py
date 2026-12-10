@@ -43,3 +43,12 @@ def test_gcs_locations_are_kept_as_given() -> None:
 def test_emulator_host_is_read() -> None:
     config = parse_args([*REQUIRED, "--emulator-host", "localhost:8085"])
     assert config.emulator_host == "localhost:8085"
+
+
+def test_default_shuffle_partitions_is_small() -> None:
+    assert parse_args(REQUIRED).shuffle_partitions == 4
+
+
+def test_zero_shuffle_partitions_is_rejected() -> None:
+    with pytest.raises(SystemExit):
+        parse_args([*REQUIRED, "--shuffle-partitions", "0"])

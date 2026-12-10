@@ -10,8 +10,9 @@ purpose: a late event is never dropped as too late, it is kept. The cost: a dupl
 arrives more than the delay after the first copy passes as new, so the Iceberg MERGE on
 event_id stays the final guarantee.
 
-Only valid events are deduplicated. A message that fails validation gets a unique key, so no
-dead-letter row is ever collapsed or dropped (ADR-008).
+Valid events are deduplicated on event_id. A message that fails validation is keyed on its
+transport message_id when the source has one (Pub/Sub keeps it across redeliveries, ticket
+#94), else on a unique key, so distinct dead-letter messages are never collapsed (ADR-008).
 """
 
 from __future__ import annotations
@@ -36,20 +37,26 @@ def extract_event_id(raw: str | None) -> str | None:
     return result.event_id if isinstance(result, ValidEvent) else None
 
 
-def dedupe_stream(stream_df: DataFrame, raw_column: str, delay: str) -> DataFrame:
-    """Return the stream without repeated valid event_ids. Only raw_column is kept."""
+def dedupe_stream(
+    stream_df: DataFrame, raw_column: str, delay: str, id_column: str | None = None
+) -> DataFrame:
+    """Return the stream without repeats. Keeps raw_column, and id_column when given."""
     from pyspark.sql import functions as F
     from pyspark.sql.types import StringType
 
     extract = F.udf(lambda raw: extract_event_id(raw), StringType())
-    unique_for_invalid = F.expr("concat('raw:', uuid())")
+    keep = [raw_column] if id_column is None else [raw_column, id_column]
+    fallbacks = [F.expr("concat('raw:', uuid())")]
+    if id_column is not None:
+        # A null message_id makes concat null, so the unique key still applies.
+        fallbacks.insert(0, F.concat(F.lit("msg:"), F.col(id_column)))
     keyed = stream_df.select(
-        F.col(raw_column),
-        F.coalesce(extract(F.col(raw_column)), unique_for_invalid).alias(KEY_COLUMN),
+        *[F.col(name) for name in keep],
+        F.coalesce(extract(F.col(raw_column)), *fallbacks).alias(KEY_COLUMN),
         F.current_timestamp().alias(ARRIVAL_COLUMN),
     )
     return (
         keyed.withWatermark(ARRIVAL_COLUMN, delay)
         .dropDuplicatesWithinWatermark([KEY_COLUMN])
-        .select(raw_column)
+        .select(*keep)
     )

@@ -69,19 +69,27 @@ def make_classifier(ingestion_time: datetime) -> Callable[[str | None], tuple[ob
 
 
 def split_messages(
-    messages: DataFrame, raw_column: str, ingestion_time: datetime
+    messages: DataFrame,
+    raw_column: str,
+    ingestion_time: datetime,
+    id_column: str | None = None,
 ) -> tuple[DataFrame, DataFrame]:
-    """Return (valid_events, dead_letters). Every input row lands in exactly one of them."""
+    """Return (valid_events, dead_letters). Every input row lands in exactly one of them.
+
+    id_column, when given (Pub/Sub message_id), is carried into both outputs as message_id.
+    """
     if ingestion_time.tzinfo is None:
         raise ValueError("ingestion_time must be timezone-aware (use UTC)")
     classify = F.udf(make_classifier(ingestion_time), CLASSIFIED_SCHEMA)
     classified = messages.withColumn("_result", classify(F.col(raw_column)))
+    extra = [] if id_column is None else [F.col(id_column).alias("message_id")]
     valid = classified.where(F.col("_result.is_valid")).select(
-        *[F.col(f"_result.{name}") for name in VALID_COLUMNS]
+        *[F.col(f"_result.{name}") for name in VALID_COLUMNS], *extra
     )
     dead = classified.where(~F.col("_result.is_valid")).select(
         F.col(raw_column).alias("raw_payload"),
         F.col("_result.error_reason").alias("error_reason"),
         F.lit(ingestion_time).alias("ingestion_time"),
+        *extra,
     )
     return valid, dead
