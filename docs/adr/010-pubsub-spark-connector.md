@@ -36,3 +36,12 @@ The time-box ends early and I fall back if any of these happen: the connector wi
 - Open, not verified: after the run, a pull of at most 5 messages returned 5, so at least 5 messages were still on the subscription (the true number is unknown). The README says the connector acknowledges after the next gather, so the last batch may stay unacknowledged when a query ends. This is safe with dedupe on event_id. It must be measured in the restart test.
 - Not tested yet: the connector on a real Dataproc image 3.0 cluster, with the real subscription and the cluster service account.
 - Time-box: not exhausted. The fallback order is unchanged.
+
+## Amendment (10 Dec 2026): result on a real Dataproc cluster
+- The connector (1.0.1) works on a single-node Dataproc cluster, image 3.0-debian13 (Spark 4.1.2), with the real topic and subscription. Run run-20261210T193051Z: 1019 messages published, 993 valid rows (993 distinct event_id) and 7 dead-letter rows, as the simulator's ground truth predicts.
+- Submit: gcloud dataproc jobs submit pyspark with --properties spark.jars.packages=<connector> and the streaming folder shipped as a zip with --py-files.
+- Network: image 2.2 and later give nodes internal IPs only by default. Those reach Google APIs but not Maven Central, so dev nodes get external IPs. For prod, serve the jars from GCS or Artifact Registry instead.
+- Permissions for the cluster service account: pubsub.subscriber AND pubsub.viewer, both on the subscription only. With subscriber alone the job failed at start with PERMISSION_DENIED (run run-20261210T072921Z): subscriber has only pubsub.subscriptions.consume, and the connector also reads the subscription (pubsub.subscriptions.get, in viewer).
+- schemaMode basic already returns body, messageid and publishtime (checked on the emulator). The job now carries messageid as message_id and keys dead-letter rows on it (#94).
+- Live jobs use gatherMode immediate (measured in ticket M). With --once on the cluster, the source stopped by itself: "AvailableNow idle after 3 consecutive empty polls; received=1019".
+- Time-box: closed. The connector is kept and the fallbacks are not needed. Still open: the restart test on the cluster (next ticket), which also forces a redelivery.

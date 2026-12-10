@@ -196,7 +196,7 @@ Metrics captured:
 Next:
 - Switch the streaming job to the Pub/Sub source (one function) and add dedupe with the 10-minute watermark
 - First Dataproc cluster run with the connector, then the Iceberg write
-- Close issue #85 on GitHub (it has no PR)
+- Close issue #85 on GitHub (it has no PR) (done; confirmed closed on 10 Dec)
 
 Week 3 (continued), 8-9 Dec 2026: ticket M and ticket #90
 
@@ -231,3 +231,81 @@ Metrics captured:
 
 Next:
 - Run the tests, merge #90, then the first Dataproc cluster run
+
+Week 3 (continued), 9-10 Dec 2026: first Dataproc runs (#92, #94)
+
+Goal:
+- Run the streaming job on a real cluster, then make it fast and make the dead-letter count exact
+
+Done:
+- Dataproc module (#92, PR #93): single node n2-standard-4, image 3.0-debian13, off by default
+  (streaming_cluster_enabled); it deletes itself after 1 h idle or 5 h after the plan that made it.
+  pipeline-sa gets dataproc.worker (project) plus pubsub.subscriber and pubsub.viewer (subscription only)
+- Publisher with a receipt file, and scripts/stream-session-dev.sh: cluster on from a checked plan,
+  publish, run once, copy the output, cluster off (also by trap on any failure), count locally
+- The connector works on Dataproc; valid counts reconciled on the first successful run
+- #94 (PR #95): explicit shuffle partitions, one BATCH_STATS line per batch, message_id carried into
+  the output and used to dedupe dead-letter rows, live progress in the session script
+
+Broke and how I fixed it:
+
+Postmortem: PERMISSION_DENIED on the subscription (run-20261210T072921Z)
+- What happened: the first cluster run failed at start: subscription "not found or not accessible".
+- Detection: the session script's error grep printed the cause.
+- Root cause: pubsub.subscriber has only pubsub.subscriptions.consume. The connector also reads the
+  subscription itself (pubsub.subscriptions.get, part of pubsub.viewer). My mentor had flagged this
+  as not verified but did not check it before the run.
+- Impact: about 6 minutes of cluster time; the trap destroyed the cluster.
+- Fix: pubsub.viewer on the one subscription (#92).
+- Prevention: before a cluster run, compare each API call the job makes with
+  gcloud iam roles describe. Testing as the service account needs serviceAccountTokenCreator,
+  which my user does not have (measured: Owner alone could not impersonate).
+
+Postmortem: the run that looked frozen (run-20261210T074051Z)
+- What happened: no terminal output for about 25 minutes after the job was submitted.
+- Detection: I asked; a read-only check showed the job RUNNING and output already in GCS.
+- Root cause: the script sent all job output to a file, so a slow job and a hung job looked the same.
+  My mentor first blamed gatherMode; the log disproved it (the source stopped by itself).
+- Impact: time and worry; no data problem.
+- Fix: async submit with progress every 30 s (#94).
+- Prevention: every long step prints progress.
+
+Postmortem: slow micro-batches and doubled dead letters (run-20261210T074051Z)
+- What happened: the job took 3136 s for 1019 messages, about 600 s per micro-batch, and wrote
+  14 dead-letter rows for 7 malformed messages.
+- Detection: the committer stats (samples=1000) and the local count after the run.
+- Root cause: the cluster default for spark.sql.shuffle.partitions was 1000 (measured in #94), so the
+  stateful dedupe split about 1000 rows into 1000 partitions and every task committed small files
+  and state to GCS. Batches outlived the 60 s ack deadline, Pub/Sub redelivered, dedupe removed the
+  valid copies, and the malformed copies (unique keys) landed again.
+- Impact: 52 minutes of cluster time for a 3-minute job; a dead-letter count that could not be trusted.
+- Fix: --shuffle-partitions (default 4) set before the checkpoint's first run; dead-letter rows keyed
+  on Pub/Sub message_id (#94).
+- Prevention: log the partition count and the batch time on every run (BATCH_STATS).
+
+Also: my mentor blocked the first cluster apply on a Billing screenshot, against my 8 Dec decision
+(time over credit). Billing is read after the fact; it never blocks work.
+
+Decisions made (link ADR):
+- Connector verified on Dataproc, time-box closed: docs/adr/010-pubsub-spark-connector.md (amendment)
+- Deadline 5 Jan, 4 drills committed, cut order: docs/adr/009-lean-scope-and-guide-deviations.md (amendment)
+- Dev nodes have external IPs so --packages can reach Maven; prod would serve jars from GCS
+- Known IAM gap: dataproc.worker includes storage.objects.* project-wide; a custom role is the fix (hardening)
+- 4 shuffle partitions fit about 1000 messages per batch on one node; resize from measured volume
+  before any load test
+
+Metrics captured:
+- Cluster creation: 231 s, 252 s and 204 s on three runs
+- run-20261210T074051Z (1000 shuffle partitions): batch 0 about 600 s, job 3136 s wall clock;
+  valid 993 (993 distinct event_id); dead letter 14
+- run-20261210T193051Z (4 shuffle partitions): batch 0 24.9 s, batch 1 7.6 s, job 185 s wall clock
+  (includes the jar download and Spark start); valid 993 (993 distinct); dead letter 7 (7 distinct
+  message_id). Limit: batches beat the ack deadline, so this run probably had no redelivery; the
+  message_id dedupe is proven by a unit test, not yet on the cluster
+- Tests on main after PR #95: 137 passed, 13 skipped; Spark venv (Spark test files): 47 passed
+- Billing on 10 Dec: not read yet, TBD
+
+Next:
+- Iceberg Bronze and Silver with MERGE on event_id; dead letters to their own bucket; the restart test
+  on the cluster, which forces a redelivery and proves the message_id path there
+- Read Billing (after the fact)
