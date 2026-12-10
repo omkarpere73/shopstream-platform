@@ -34,3 +34,9 @@ variable "labels" {
   description = "Labels for cost tracking. Must include env, owner and project."
   type        = map(string)
 }
+
+variable "subscriber_members" {
+  description = "Members that may pull from the subscription, e.g. serviceAccount:EMAIL."
+  type        = list(string)
+  default     = []
+}

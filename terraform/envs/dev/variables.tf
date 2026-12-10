@@ -24,3 +24,9 @@ variable "labels" {
     error_message = "labels must include the keys env, owner and project."
   }
 }
+
+variable "streaming_cluster_enabled" {
+  description = "Create the Dataproc streaming cluster. Off by default; on only for a session."
+  type        = bool
+  default     = false
+}

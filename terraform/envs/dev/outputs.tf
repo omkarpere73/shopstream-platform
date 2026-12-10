@@ -22,3 +22,8 @@ output "pubsub_subscription_name" {
   description = "Subscription the Spark job reads from."
   value       = module.pubsub.subscription_name
 }
+
+output "dataproc_cluster_name" {
+  description = "Streaming cluster name, or null when the cluster is switched off."
+  value       = module.dataproc.cluster_name
+}

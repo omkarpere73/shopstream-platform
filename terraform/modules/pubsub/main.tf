@@ -28,3 +28,24 @@ resource "google_pubsub_subscription" "this" {
     ttl = ""
   }
 }
+
+# Least privilege: subscriber on this one subscription, not on the project.
+resource "google_pubsub_subscription_iam_member" "subscriber" {
+  for_each = toset(var.subscriber_members)
+
+  project      = var.project_id
+  subscription = google_pubsub_subscription.this.name
+  role         = "roles/pubsub.subscriber"
+  member       = each.value
+}
+
+# The connector describes the subscription before pulling (ticket #92 run: PERMISSION_DENIED
+# with subscriber only). Viewer on this one subscription adds pubsub.subscriptions.get.
+resource "google_pubsub_subscription_iam_member" "viewer" {
+  for_each = toset(var.subscriber_members)
+
+  project      = var.project_id
+  subscription = google_pubsub_subscription.this.name
+  role         = "roles/pubsub.viewer"
+  member       = each.value
+}
