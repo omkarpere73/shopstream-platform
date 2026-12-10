@@ -115,3 +115,42 @@ def test_very_late_event_is_kept_not_dropped(spark: SparkSession, tmp_path: Path
     write_input(input_dir, "part-2.jsonl", [json.dumps(late_data)])
     run_once(spark, input_dir, output, checkpoint)
     assert counts(spark, output) == (2, 0)
+
+
+def write_json_input(folder: Path, name: str, rows: list[tuple[str, str]]) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    lines = [json.dumps({"value": text, "message_id": mid}) for text, mid in rows]
+    (folder / name).write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+
+
+def run_once_with_message_id(
+    spark: SparkSession, input_dir: Path, output: Path, checkpoint: Path
+) -> None:
+    from stream_job import start_stream_query
+
+    stream = spark.readStream.schema("value string, message_id string").json(str(input_dir))
+    query = start_stream_query(
+        stream,
+        output,
+        checkpoint,
+        clock=fixed_clock,
+        watermark_delay="10 minutes",
+        message_id_column="message_id",
+    )
+    assert query.awaitTermination(180)
+
+
+def test_redelivered_malformed_message_lands_once(spark: SparkSession, tmp_path: Path) -> None:
+    """Ticket #94: a redelivery keeps its message_id, so it must not add a dead-letter row."""
+    rows = [(make_message(str(uuid.uuid4())), "m1"), ("not json", "m2"), ("not json", "m3")]
+    input_dir, output, checkpoint = tmp_path / "in", tmp_path / "out", tmp_path / "ckpt"
+
+    write_json_input(input_dir, "part-1.jsonl", rows)
+    run_once_with_message_id(spark, input_dir, output, checkpoint)
+    assert counts(spark, output) == (1, 2)  # same text, two messages: both kept
+
+    write_json_input(input_dir, "part-2.jsonl", rows)  # redelivery: same message ids
+    run_once_with_message_id(spark, input_dir, output, checkpoint)
+    assert counts(spark, output) == (1, 2)
+    dead = spark.read.parquet(str(output / "dead_letter")).collect()
+    assert sorted(row.message_id for row in dead) == ["m2", "m3"]

@@ -15,6 +15,7 @@ from dataclasses import dataclass
 
 DEFAULT_INTERVAL_SECONDS = 30
 DEFAULT_DEDUPE_MINUTES = 10
+DEFAULT_SHUFFLE_PARTITIONS = 4
 
 
 @dataclass(frozen=True)
@@ -26,6 +27,7 @@ class JobConfig:
     interval_seconds: int | None  # None means: drain what is there, then stop
     emulator_host: str | None
     dedupe_delay_minutes: int = DEFAULT_DEDUPE_MINUTES
+    shuffle_partitions: int = DEFAULT_SHUFFLE_PARTITIONS
 
 
 def _positive_int(text: str) -> int:
@@ -53,6 +55,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_DEDUPE_MINUTES,
         help="drop a repeated event_id seen within this many minutes",
     )
+    parser.add_argument(
+        "--shuffle-partitions",
+        type=_positive_int,
+        default=DEFAULT_SHUFFLE_PARTITIONS,
+        help="spark.sql.shuffle.partitions; fixed in the checkpoint on its first run",
+    )
     return parser
 
 
@@ -66,12 +74,13 @@ def parse_args(argv: Sequence[str] | None = None) -> JobConfig:
         interval_seconds=None if args.once else args.interval_seconds,
         emulator_host=args.emulator_host,
         dedupe_delay_minutes=args.dedupe_minutes,
+        shuffle_partitions=args.shuffle_partitions,
     )
 
 
 def main(argv: Sequence[str] | None = None) -> None:
     config = parse_args(argv)
-    from pubsub_source import read_pubsub
+    from pubsub_source import MESSAGE_ID_COLUMN, read_pubsub
     from pyspark.sql import SparkSession
     from stream_job import start_stream_query
 
@@ -80,6 +89,14 @@ def main(argv: Sequence[str] | None = None) -> None:
         .config("spark.sql.session.timeZone", "UTC")
         .getOrCreate()
     )
+    # Set before the query starts: the checkpoint fixes the state partitions on its first run.
+    cluster_default = spark.conf.get("spark.sql.shuffle.partitions")
+    spark.conf.set("spark.sql.shuffle.partitions", str(config.shuffle_partitions))
+    print(
+        f"JOB_CONFIG shuffle_partitions cluster_default={cluster_default}"
+        f" in_use={config.shuffle_partitions}",
+        flush=True,
+    )
     stream = read_pubsub(spark, config.project, config.subscription, config.emulator_host)
     query = start_stream_query(
         stream,
@@ -87,6 +104,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         config.checkpoint,
         interval_seconds=config.interval_seconds,
         watermark_delay=f"{config.dedupe_delay_minutes} minutes",
+        message_id_column=MESSAGE_ID_COLUMN,
     )
     query.awaitTermination()
 

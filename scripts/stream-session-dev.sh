@@ -97,16 +97,40 @@ echo "== package and submit the job (--once) =="
 (cd streaming && ls ./*.py | sed 's|^\./||' | grep -v -e '^test_' -e '^conftest.py$' \
   | zip -q "$WORK/streaming.zip" -@)
 unzip -Z1 "$WORK/streaming.zip" | tr '\n' ' '; echo
+SHUFFLE="${SHUFFLE_PARTITIONS:-4}"
 START=$SECONDS
-gcloud dataproc jobs submit pyspark streaming/run_pubsub_job.py \
-  --project="$PROJECT" --region="$REGION" --cluster="$CLUSTER_NAME" \
+JOB_ID="$(gcloud dataproc jobs submit pyspark streaming/run_pubsub_job.py \
+  --project="$PROJECT" --region="$REGION" --cluster="$CLUSTER_NAME" --async \
+  --format="value(reference.jobId)" \
   --py-files="$WORK/streaming.zip" --properties="spark.jars.packages=$CONNECTOR" \
   -- --project "$PROJECT" --subscription "$SUB" --output "$OUT" --checkpoint "$CKPT" --once \
-  > "$WORK/job.log" 2>&1 || {
-    echo "JOB FAILED, first error lines:"
-    grep -E "Traceback|Exception|ERROR:" "$WORK/job.log" | head -n 15
-    exit 1
-  }
+  --shuffle-partitions "$SHUFFLE" 2> "$WORK/submit.log")" \
+  || { tail -n 20 "$WORK/submit.log"; exit 1; }
+[ -n "$JOB_ID" ] || { echo "STOP: no job id"; tail -n 20 "$WORK/submit.log"; exit 1; }
+echo "job id: $JOB_ID (shuffle partitions $SHUFFLE); progress every 30 s"
+gcloud dataproc jobs wait "$JOB_ID" --project="$PROJECT" --region="$REGION" \
+  > "$WORK/job.log" 2>&1 &
+WAIT_PID=$!
+SHOWN=0
+show_new() {
+  local total
+  total="$(grep -cE "^(JOB_CONFIG|BATCH_STATS)" "$WORK/job.log" || true)"
+  if [ "$total" -gt "$SHOWN" ]; then
+    grep -E "^(JOB_CONFIG|BATCH_STATS)" "$WORK/job.log" | sed -n "$((SHOWN + 1)),${total}p"
+    SHOWN="$total"
+  fi
+}
+while kill -0 "$WAIT_PID" 2> /dev/null; do
+  sleep 30
+  show_new
+  echo "  ... $((SECONDS - START)) s"
+done
+if ! wait "$WAIT_PID"; then
+  echo "JOB FAILED, first error lines:"
+  grep -E "Traceback|Exception|ERROR:" "$WORK/job.log" | head -n 15
+  exit 1
+fi
+show_new
 echo "job finished after $((SECONDS - START)) s (wall clock, includes jar download)"
 
 echo "== copy the output =="
@@ -151,7 +175,9 @@ if "event_id" in valid.columns:
     print("valid distinct event_id:", valid.select("event_id").distinct().count())
 else:
     print("valid columns:", valid.columns)
-print("dead-letter rows:", dead.count(), "| expected:", kinds.get("malformed", 0), "or more")
+print("dead-letter rows:", dead.count(), "| expected exactly:", kinds.get("malformed", 0))
+if "message_id" in dead.columns:
+    print("dead-letter distinct message_id:", dead.select("message_id").distinct().count())
 print("batches with valid rows:", valid.select("batch_id").distinct().count())
 spark.stop()
 PY

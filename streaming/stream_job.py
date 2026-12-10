@@ -9,6 +9,7 @@ local tests) or Pub/Sub (run_pubsub_job.py, ADR-010). Locations may be local pat
 URLs. Duplicates are removed by dedupe.py when watermark_delay is set (ADR-011).
 """
 
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,15 +29,19 @@ def utc_now() -> datetime:
     return datetime.now(UTC)
 
 
-def make_batch_writer(output: Location, clock: Clock = utc_now) -> BatchWriter:
+def make_batch_writer(
+    output: Location, clock: Clock = utc_now, id_column: str | None = None
+) -> BatchWriter:
     """Build the function foreachBatch calls. Same batch_id again means same folders again."""
 
     def write_batch(batch: DataFrame, batch_id: int) -> None:
         # Cache the batch: it is read by two writes, and with dedupe it comes out of a stateful
         # operator that must not run twice for one micro-batch.
+        started = time.monotonic()
         batch.persist()
         try:
-            valid, dead = split_messages(batch, RAW_COLUMN, clock())
+            partitions = batch.rdd.getNumPartitions()
+            valid, dead = split_messages(batch, RAW_COLUMN, clock(), id_column)
             valid.write.mode("overwrite").parquet(
                 join_location(output, "valid", f"batch_id={batch_id}")
             )
@@ -45,6 +50,12 @@ def make_batch_writer(output: Location, clock: Clock = utc_now) -> BatchWriter:
             )
         finally:
             batch.unpersist()
+        # One line per batch in the driver output; the session script shows these live.
+        seconds = time.monotonic() - started
+        print(
+            f"BATCH_STATS batch_id={batch_id} partitions={partitions} seconds={seconds:.1f}",
+            flush=True,
+        )
 
     return write_batch
 
@@ -56,17 +67,19 @@ def start_stream_query(
     clock: Clock = utc_now,
     interval_seconds: int | None = None,
     watermark_delay: str | None = None,
+    message_id_column: str | None = None,
 ) -> StreamingQuery:
     """Start the query. interval_seconds None means: process what is there, then stop.
 
     watermark_delay, for example "10 minutes", turns on dedupe on event_id (dedupe.py).
-    None leaves duplicates in, as the first local tests expect.
+    None leaves duplicates in, as the first local tests expect. message_id_column names a
+    transport id (Pub/Sub) that keys dead-letter rows, so a redelivery lands once (#94).
     """
     if watermark_delay is not None:
-        stream_df = dedupe_stream(stream_df, RAW_COLUMN, watermark_delay)
-    writer = stream_df.writeStream.foreachBatch(make_batch_writer(output, clock)).option(
-        "checkpointLocation", str(checkpoint)
-    )
+        stream_df = dedupe_stream(stream_df, RAW_COLUMN, watermark_delay, message_id_column)
+    writer = stream_df.writeStream.foreachBatch(
+        make_batch_writer(output, clock, message_id_column)
+    ).option("checkpointLocation", str(checkpoint))
     if interval_seconds is None:
         writer = writer.trigger(availableNow=True)
     else:

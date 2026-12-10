@@ -1,7 +1,7 @@
 """The Pub/Sub streaming source (ticket #88, ADR-010).
 
-read_pubsub returns a streaming DataFrame with one text column named value, the same shape
-the local text source gives, so the rest of the job does not care where lines come from.
+read_pubsub returns a streaming DataFrame with a text column named value (the same shape the
+local text source gives) plus message_id, which Pub/Sub keeps across redeliveries (#94).
 Measured on the local emulator (connector 1.0.1): with ackMode afterCommit a one-shot run
 (--once) acks nothing, so every run rereads the backlog, and a replay lands in a NEW
 micro-batch. Delivery is at-least-once: dedupe on event_id is mandatory (dedupe.py, ADR-011).
@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 
 SOURCE_FORMAT = "google-pubsub"
 VALUE_COLUMN = "value"
+MESSAGE_ID_COLUMN = "message_id"
 # Values for the connector's gatherMode option (enum GatherMode: BATCH, IMMEDIATE).
 GATHER_MODES = ("immediate", "batch")
 DEFAULT_GATHER_MODE = "immediate"
@@ -58,4 +59,6 @@ def read_pubsub(
         .options(**build_pubsub_options(project, subscription, emulator_host, gather_mode))
         .load()
     )
-    return stream.selectExpr(f"CAST(body AS STRING) AS {VALUE_COLUMN}")
+    return stream.selectExpr(
+        f"CAST(body AS STRING) AS {VALUE_COLUMN}", f"messageid AS {MESSAGE_ID_COLUMN}"
+    )
