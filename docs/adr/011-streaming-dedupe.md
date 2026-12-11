@@ -26,3 +26,10 @@ a unique key so no dead-letter row is collapsed. Default window: 10 minutes (--d
   only if windowed aggregates are built in streaming.
 - Not verified: behaviour of dropDuplicatesWithinWatermark against the Apache Spark 4.1 docs. It
   is exercised by the Spark tests in this repo (PySpark 4.1.2).
+
+## Amendment (11 Dec 2026): dedupe moves into the batch MERGE (#98)
+- Change: Silver is written with an insert-only MERGE on event_id, after a dedupe inside each batch. That MERGE is now the guarantee. The stream dedupe (dropDuplicatesWithinWatermark on an arrival-time watermark) is kept in dedupe.py but is off by default (--dedupe-minutes turns it on).
+- Why: (1) the guide wants Bronze as a raw copy; with the stream dedupe in front, duplicates were dropped before Bronze, so Bronze was not raw. Now Bronze keeps every distinct Pub/Sub message, MERGE on message_id. (2) The job loses its stateful operator: no state store on GCS, and the shuffle-partition count is no longer frozen in the checkpoint by state. (3) A duplicate is caught however late it arrives, not only within 10 minutes.
+- Cost: every batch's MERGE reads the target table, so it slows as Silver grows. At 100 times the data I would put the stream dedupe back in front, or limit the MERGE to recent partitions. A date limit would miss very late duplicates, so it needs a documented lateness bound.
+- Dead letter: keyed on message_id (#94), now also by MERGE into its own table.
+- Measured on the cluster (run-20261211T132705Z): Silver 993 rows = 993 distinct event_id; Bronze 1019 = every message published.
