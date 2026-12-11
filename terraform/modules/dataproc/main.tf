@@ -30,7 +30,8 @@ resource "google_dataproc_cluster" "this" {
     }
 
     software_config {
-      image_version = var.image_version
+      image_version       = var.image_version
+      optional_components = var.optional_components
       override_properties = {
         "dataproc:dataproc.allow.zero.workers" = "true"
       }

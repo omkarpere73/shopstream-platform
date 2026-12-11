@@ -309,3 +309,49 @@ Next:
 - Iceberg Bronze and Silver with MERGE on event_id; dead letters to their own bucket; the restart test
   on the cluster, which forces a redelivery and proves the message_id path there
 - Read Billing (after the fact)
+
+Week 3 (continued), 11 Dec 2026: Iceberg tables (#98)
+
+Goal:
+- Replace the Parquet folders with Iceberg Bronze, Silver and dead-letter tables, idempotent by MERGE
+
+Done:
+- streaming/iceberg_sink.py: one Hadoop catalog per layer, tables created IF NOT EXISTS and
+  partitioned by day, insert-only MERGE (Bronze and dead letter on message_id, Silver on
+  event_id), empty input skipped
+- Stream dedupe off by default; MERGE is the guarantee (ADR-011 amendment)
+- Dataproc module installs the ICEBERG optional component; count_lake.py counts the tables on
+  the cluster; the session script uses a new namespace per session and compares with the
+  ground truth
+- scripts/spark-env.sh sets JAVA_HOME and PYSPARK_PYTHON together
+
+Broke and how I fixed it:
+- Smoke test failed with PYTHON_VERSION_MISMATCH: Spark workers started the system Python (3.14).
+  My mentor's block set JAVA_HOME but not PYSPARK_PYTHON, a known mistake. Fix: spark-env.sh.
+- A docstring was 101 characters; ruff stopped the block before any commit (mentor mistake).
+
+Postmortem: Iceberg reads saw an empty table
+- What happened: two Spark tests failed; Bronze read 0 rows right after the stream wrote 509.
+- Detection: the restart test's first assertion.
+- Root cause: the streaming query writes from a cloned session with its own Iceberg catalog;
+  the test's session kept serving the table it had cached at create time.
+- Also found: a third test passed on zero rows (it compared two empty counts).
+- Fix: cache-enabled=false on the three catalogs; the test now asserts rows really landed.
+- Prevention: every comparison test first asserts that the data it compares is not empty.
+
+Decisions made (link ADR):
+- Hadoop catalog, one writer per table, Iceberg 1.11.0, cache off: docs/adr/002-iceberg-lake-table-format.md (amendment)
+- Dedupe moves into the batch MERGE: docs/adr/011-streaming-dedupe.md (amendment)
+
+Metrics captured:
+- Local smoke test: 2 MERGEs of the same 3 rows gave 3 rows and 2 snapshots (14 s)
+- Cluster run run-20261211T132705Z: cluster created in 228 s with ICEBERG; one batch of 1019
+  messages in 27.5 s (partitions=1); stream job 182 s and count job 92 s wall clock (both include
+  Spark start and 30 s polling); Bronze 1019, Silver 993, dead letter 7, 1 snapshot per table
+- Tests: main 146 passed, 16 skipped; Spark venv 59 passed
+- Billing: not read yet, TBD
+
+Next:
+- Restart test on the cluster in live mode: stop the job mid-stream, restart from the same
+  checkpoint, prove no loss and no duplicates (also forces a redelivery)
+- 1,000 malformed events drill

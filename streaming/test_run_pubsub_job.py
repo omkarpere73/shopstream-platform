@@ -6,8 +6,12 @@ REQUIRED = [
     "demo-project",
     "--subscription",
     "demo-sub",
-    "--output",
-    "gs://demo-out/bronze",
+    "--bronze-warehouse",
+    "gs://demo-bronze/lake",
+    "--silver-warehouse",
+    "gs://demo-silver/lake",
+    "--deadletter-warehouse",
+    "gs://demo-dead/lake",
     "--checkpoint",
     "gs://demo-ckpt/query1",
 ]
@@ -34,15 +38,28 @@ def test_zero_interval_is_rejected() -> None:
         parse_args([*REQUIRED, "--interval-seconds", "0"])
 
 
-def test_gcs_locations_are_kept_as_given() -> None:
+def test_warehouses_checkpoint_and_namespace_are_kept() -> None:
     config = parse_args(REQUIRED)
-    assert config.output == "gs://demo-out/bronze"
+    assert config.warehouses == {
+        "bronze": "gs://demo-bronze/lake",
+        "silver": "gs://demo-silver/lake",
+        "deadletter": "gs://demo-dead/lake",
+    }
     assert config.checkpoint == "gs://demo-ckpt/query1"
+    assert config.namespace == "clickstream"
 
 
 def test_emulator_host_is_read() -> None:
     config = parse_args([*REQUIRED, "--emulator-host", "localhost:8085"])
     assert config.emulator_host == "localhost:8085"
+
+
+def test_stream_dedupe_is_off_by_default() -> None:
+    assert parse_args(REQUIRED).dedupe_delay_minutes is None
+
+
+def test_stream_dedupe_minutes_are_read() -> None:
+    assert parse_args([*REQUIRED, "--dedupe-minutes", "10"]).dedupe_delay_minutes == 10
 
 
 def test_default_shuffle_partitions_is_small() -> None:
