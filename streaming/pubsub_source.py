@@ -1,10 +1,10 @@
-"""The Pub/Sub streaming source (ticket #88, ADR-010).
+"""The Pub/Sub streaming source (tickets #88, #94, #98, ADR-010).
 
 read_pubsub returns a streaming DataFrame with a text column named value (the same shape the
-local text source gives) plus message_id, which Pub/Sub keeps across redeliveries (#94).
-Measured on the local emulator (connector 1.0.1): with ackMode afterCommit a one-shot run
-(--once) acks nothing, so every run rereads the backlog, and a replay lands in a NEW
-micro-batch. Delivery is at-least-once: dedupe on event_id is mandatory (dedupe.py, ADR-011).
+local JSON source gives), message_id, which Pub/Sub keeps across redeliveries, and
+publish_time. Measured on the local emulator (connector 1.0.1): with ackMode afterCommit a
+one-shot run (--once) acks nothing, so every run rereads the backlog, and a replay lands in a
+NEW micro-batch. Delivery is at-least-once, so every sink write is a MERGE on a key (#98).
 Live queries use gatherMode immediate: with the connector default, a processingTime query
 produced no rows in 90 s on the emulator (ticket #88; cause not verified).
 Known limit: CAST(body AS STRING) replaces bytes that are not valid UTF-8, so
@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 SOURCE_FORMAT = "google-pubsub"
 VALUE_COLUMN = "value"
 MESSAGE_ID_COLUMN = "message_id"
+PUBLISH_TIME_COLUMN = "publish_time"
 # Values for the connector's gatherMode option (enum GatherMode: BATCH, IMMEDIATE).
 GATHER_MODES = ("immediate", "batch")
 DEFAULT_GATHER_MODE = "immediate"
@@ -60,5 +61,7 @@ def read_pubsub(
         .load()
     )
     return stream.selectExpr(
-        f"CAST(body AS STRING) AS {VALUE_COLUMN}", f"messageid AS {MESSAGE_ID_COLUMN}"
+        f"CAST(body AS STRING) AS {VALUE_COLUMN}",
+        f"messageid AS {MESSAGE_ID_COLUMN}",
+        f"publishtime AS {PUBLISH_TIME_COLUMN}",
     )

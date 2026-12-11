@@ -74,3 +74,9 @@ variable "labels" {
   description = "Labels for cost tracking. Must include env, owner and project."
   type        = map(string)
 }
+
+variable "optional_components" {
+  description = "Dataproc optional components. ICEBERG adds Iceberg 1.11.0 on image 3.0."
+  type        = list(string)
+  default     = ["ICEBERG"]
+}
