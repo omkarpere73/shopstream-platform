@@ -53,3 +53,39 @@ Expected on both: public_access_prevention enforced, uniform_bucket_level_access
 ### If you need to recreate them
 
 Bucket names are global. If a name is ever lost, pick a new suffix, update the Terraform backend config in the same pull request, and record the change here.
+
+## Streaming job stopped or not running (ticket #100)
+
+**Means:** no new rows reach Bronze or Silver. Published messages wait in the subscription,
+within its retention period.
+
+**Detect:** by hand for now; the alert is not built yet.
+`gcloud dataproc jobs list --project=shopstream-dev --region=asia-south1 --state-filter=active`
+
+**Diagnose:** read the driver log of the last job (`gcloud dataproc jobs wait JOB_ID`) for
+Traceback or Exception lines. Check that the cluster still exists.
+
+**Safe fix:** submit `streaming/run_pubsub_job.py` again with the SAME `--checkpoint` and
+`--namespace`, without `--once`. Never delete or share a checkpoint. Never run two writers on
+the same tables. The session script has no resume mode: the submit flags are in `start_stream`
+in `scripts/stream-session-dev.sh`.
+
+**Verify:** `streaming/count_lake.py`: each table's row count equals its distinct-key count.
+
+**Expect:** redelivered messages after a restart. The MERGE keys absorb them.
+
+**Watch out:** the connector acks a batch when Spark commits it to the source, which can be
+only when the next batch is built (from reading the 1.0.1 source). On a quiet stream the last
+batch may stay unacked, so an "oldest unacked age" alert could fire while nothing is wrong.
+Not measured yet.
+
+## Dead-letter rows rising (ticket #100)
+
+**Means:** the producer is sending events that fail parsing or validation. The job keeps running.
+
+**Detect:** by hand for now; the alert and its threshold are TBD.
+
+**Diagnose:** group `events_invalid` by `error_reason` and look at a few `raw_payload` values
+(raw payloads may hold PII).
+
+**Safe fix:** fix the producer. Do not delete the dead-letter rows. No replay tool exists yet.

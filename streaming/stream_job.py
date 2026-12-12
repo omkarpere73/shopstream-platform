@@ -60,6 +60,7 @@ def make_batch_writer(tables: LakeTables, clock: Clock = utc_now) -> BatchWriter
         batch.persist()
         try:
             partitions = batch.rdd.getNumPartitions()
+            rows = batch.count()
             stamp = clock()
             merge_new_rows(
                 bronze_rows(batch, stamp, batch_id), tables.bronze, "message_id", "bronze_src"
@@ -67,12 +68,14 @@ def make_batch_writer(tables: LakeTables, clock: Clock = utc_now) -> BatchWriter
             valid, dead = split_messages(batch, RAW_COLUMN, stamp, ID_COLUMN)
             merge_new_rows(valid, tables.silver, "event_id", "silver_src")
             merge_new_rows(dead, tables.dead_letter, "message_id", "dead_letter_src")
+            bronze_total = batch.sparkSession.table(tables.bronze).count()
         finally:
             batch.unpersist()
         # One line per batch in the driver output; the session script shows these live.
         seconds = time.monotonic() - started
         print(
-            f"BATCH_STATS batch_id={batch_id} partitions={partitions} seconds={seconds:.1f}",
+            f"BATCH_STATS batch_id={batch_id} partitions={partitions}"
+            f" seconds={seconds:.1f} rows={rows} bronze_total={bronze_total}",
             flush=True,
         )
 

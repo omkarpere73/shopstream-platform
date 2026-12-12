@@ -18,6 +18,7 @@ CLUSTER_NAME="shopstream-dev-streaming"  # same name as module "dataproc" in env
 CONNECTOR="io.github.juarezr:spark-streaming-google-pubsub_2.13:1.0.1"
 SEED="${SEED:-7}"
 COUNT="${COUNT:-1000}"
+MODE="${MODE:-once}"  # once: drain and stop. live: restart test and malformed drill
 SHUFFLE="${SHUFFLE_PARTITIONS:-4}"
 RUN_ID="run-$(date -u +%Y%m%dT%H%M%SZ)"
 # One Iceberg namespace per session by default, so the counts belong to this session only.
@@ -114,6 +115,115 @@ run_job() {
   echo "$name job finished after $((SECONDS - start)) s (wall clock)"
 }
 
+publish() {  # publish SENDS RECEIPT
+  .venv-spark/bin/python simulator/publish_sends.py --project "$PROJECT" --topic "$TOPIC" \
+    --sends "$1" --receipt "$2"
+}
+max_total() { { grep -oE "bronze_total=[0-9]+" "$1" || true; } | cut -d= -f2 | sort -n | tail -n 1; }
+sum_rows() { { grep -oE " rows=[0-9]+" "$1" || true; } | awk -F= '{s += $2} END {print s + 0}'; }
+job_state() {
+  gcloud dataproc jobs describe "$1" --project="$PROJECT" --region="$REGION" \
+    --format="value(status.state)"
+}
+
+start_stream() {  # start_stream NAME: submit without --once and follow the driver log
+  STREAM_LOG="$WORK/$1.log"
+  STREAM_JOB="$(gcloud dataproc jobs submit pyspark streaming/run_pubsub_job.py \
+    --project="$PROJECT" --region="$REGION" --cluster="$CLUSTER_NAME" --async \
+    --format="value(reference.jobId)" --py-files="$WORK/streaming.zip" \
+    --properties="spark.jars.packages=$CONNECTOR" -- \
+    --project "$PROJECT" --subscription "$SUB" "${LAKE_ARGS[@]}" --checkpoint "$CKPT" \
+    --shuffle-partitions "$SHUFFLE" 2> "$WORK/$1.submit.log")" \
+    || { tail -n 20 "$WORK/$1.submit.log"; return 1; }
+  [ -n "$STREAM_JOB" ] || { echo "STOP: no job id"; return 1; }
+  gcloud dataproc jobs wait "$STREAM_JOB" --project="$PROJECT" --region="$REGION" \
+    > "$STREAM_LOG" 2>&1 &
+  WAIT_PID=$!
+  echo "$1 job id: $STREAM_JOB"
+}
+
+wait_total() {  # wait_total ROWS: until Bronze holds that many, at most 15 minutes
+  local want="$1" start=$SECONDS have
+  while true; do
+    have="$(max_total "$STREAM_LOG")"
+    have="${have:-0}"
+    if [ "$have" -ge "$want" ]; then
+      echo "bronze_total=$have after $((SECONDS - start)) s"
+      return 0
+    fi
+    if ! kill -0 "$WAIT_PID" 2> /dev/null; then
+      echo "STOP: the streaming job ended early"
+      grep -E "Traceback|Exception|ERROR:" "$STREAM_LOG" | head -n 15
+      return 1
+    fi
+    [ $((SECONDS - start)) -lt 900 ] || { echo "STOP: $have of $want after 900 s"; return 1; }
+    sleep 15
+    echo "  ... $((SECONDS - start)) s, bronze_total=$have of $want"
+  done
+}
+
+require_running() {
+  local state
+  state="$(job_state "$STREAM_JOB")"
+  echo "job state: $state"
+  [ "$state" = "RUNNING" ]
+}
+
+stop_stream() {
+  local state="" tries=0
+  gcloud dataproc jobs kill "$STREAM_JOB" --project="$PROJECT" --region="$REGION" \
+    > "$WORK/kill_$STREAM_JOB.log" 2>&1 || { tail -n 10 "$WORK/kill_$STREAM_JOB.log"; return 1; }
+  while [ "$tries" -lt 24 ]; do
+    state="$(job_state "$STREAM_JOB")"
+    [ "$state" = "CANCELLED" ] && break
+    sleep 5
+    tries=$((tries + 1))
+  done
+  wait "$WAIT_PID" || true
+  echo "job state: $state"
+  [ "$state" = "CANCELLED" ]
+}
+
+drill_live() {
+  local sends="$WORK/sim/sends.jsonl" total before killed restarted read_after
+  total=$(($(wc -l < "$sends")))
+  sed -n '1,400p' "$sends" > "$WORK/sim/part_a.jsonl"
+  sed -n '401,700p' "$sends" > "$WORK/sim/part_b.jsonl"
+  sed -n '701,$p' "$sends" > "$WORK/sim/part_c.jsonl"
+  .venv/bin/python simulator/malformed_burst.py --seed 99 --count 1000 --out-dir "$WORK/burst"
+  .venv/bin/python simulator/run_simulator.py --seed 11 --count 20 --out-dir "$WORK/tail" \
+    --malformed-rate 0 --late-rate 0 --very-late-rate 0 --duplicate-rate 0
+
+  echo "== restart test: run, publish A, publish B, kill =="
+  start_stream live1
+  publish "$WORK/sim/part_a.jsonl" "$WORK/sim/published_a.jsonl"
+  wait_total 400
+  publish "$WORK/sim/part_b.jsonl" "$WORK/sim/published_b.jsonl"
+  stop_stream
+  killed=$SECONDS
+  before="$(max_total "$WORK/live1.log")"
+  echo "== publish C while the job is down, then restart from the same checkpoint =="
+  publish "$WORK/sim/part_c.jsonl" "$WORK/sim/published_c.jsonl"
+  restarted=$SECONDS
+  start_stream live2
+  wait_total "$total"
+  read_after="$(sum_rows "$STREAM_LOG")"
+  echo "RESTART bronze_at_kill=$before rows_read_after_restart=$read_after" \
+    "read_again_at_least=$((read_after - (total - before)))" \
+    "kill_to_complete_s=$((SECONDS - killed)) restart_to_complete_s=$((SECONDS - restarted))"
+  require_running
+
+  echo "== drill: 1,000 malformed events, then 20 valid ones =="
+  publish "$WORK/burst/sends.jsonl" "$WORK/burst/published.jsonl"
+  wait_total "$((total + 1000))"
+  require_running
+  publish "$WORK/tail/sends.jsonl" "$WORK/tail/published.jsonl"
+  wait_total "$((total + 1020))"
+  require_running
+  grep -h "^BATCH_STATS" "$WORK/live1.log" "$WORK/live2.log"
+  stop_stream
+}
+
 echo "== cluster on: plan =="
 terraform -chdir="$TF" plan -input=false -no-color -var=streaming_cluster_enabled=true \
   -out="$WORK/on.tfplan" > "$WORK/on_plan.log" 2>&1 || { tail -n 30 "$WORK/on_plan.log"; exit 1; }
@@ -135,16 +245,21 @@ echo "== clear the backlog, simulate, publish =="
 seek_now start
 sleep 5
 .venv/bin/python simulator/run_simulator.py --seed "$SEED" --count "$COUNT" --out-dir "$WORK/sim"
-.venv-spark/bin/python simulator/publish_sends.py --project "$PROJECT" --topic "$TOPIC" \
-  --sends "$WORK/sim/sends.jsonl" --receipt "$WORK/sim/published.jsonl"
+if [ "$MODE" = "once" ]; then
+  publish "$WORK/sim/sends.jsonl" "$WORK/sim/published.jsonl"
+fi
 
-echo "== package, run the job (--once), count on the cluster =="
+echo "== package, run the job, count on the cluster =="
 (cd streaming && ls ./*.py | sed 's|^\./||' | grep -v -e '^test_' -e '^conftest.py$' \
   | zip -q "$WORK/streaming.zip" -@)
 unzip -Z1 "$WORK/streaming.zip" | tr '\n' ' '; echo
-run_job stream streaming/run_pubsub_job.py "spark.jars.packages=$CONNECTOR" \
-  --project "$PROJECT" --subscription "$SUB" "${LAKE_ARGS[@]}" --checkpoint "$CKPT" --once \
-  --shuffle-partitions "$SHUFFLE" || exit 1
+if [ "$MODE" = "live" ]; then
+  drill_live
+else
+  run_job stream streaming/run_pubsub_job.py "spark.jars.packages=$CONNECTOR" \
+    --project "$PROJECT" --subscription "$SUB" "${LAKE_ARGS[@]}" --checkpoint "$CKPT" --once \
+    --shuffle-partitions "$SHUFFLE" || exit 1
+fi
 run_job count streaming/count_lake.py "spark.sql.session.timeZone=UTC" "${LAKE_ARGS[@]}" \
   || exit 1
 
@@ -160,10 +275,12 @@ from pathlib import Path
 
 work = Path(sys.argv[1])
 kinds: dict[str, int] = {}
-for line in (work / "sim" / "ground_truth.jsonl").read_text().splitlines():
-    kind = json.loads(line)["kind"]
-    kinds[kind] = kinds.get(kind, 0) + 1
-published = len((work / "sim" / "published.jsonl").read_text().splitlines())
+for truth in work.glob("*/ground_truth.jsonl"):
+    for line in truth.read_text().splitlines():
+        kind = json.loads(line)["kind"]
+        kinds[kind] = kinds.get(kind, 0) + 1
+receipts = work.glob("*/published*.jsonl")
+published = sum(len(path.read_text().splitlines()) for path in receipts)
 silver = kinds.get("valid", 0) + kinds.get("late", 0) + kinds.get("very_late", 0)
 expected = {
     "bronze": published,
