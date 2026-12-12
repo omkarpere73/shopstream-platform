@@ -249,7 +249,7 @@ if [ "$MODE" = "once" ]; then
   publish "$WORK/sim/sends.jsonl" "$WORK/sim/published.jsonl"
 fi
 
-echo "== package, run the job (--once), count on the cluster =="
+echo "== package, run the job, count on the cluster =="
 (cd streaming && ls ./*.py | sed 's|^\./||' | grep -v -e '^test_' -e '^conftest.py$' \
   | zip -q "$WORK/streaming.zip" -@)
 unzip -Z1 "$WORK/streaming.zip" | tr '\n' ' '; echo

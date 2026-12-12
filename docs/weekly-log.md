@@ -355,3 +355,37 @@ Next:
 - Restart test on the cluster in live mode: stop the job mid-stream, restart from the same
   checkpoint, prove no loss and no duplicates (also forces a redelivery)
 - 1,000 malformed events drill
+
+## Week 3 (continued), 12 Dec 2026
+
+**Done:** restart test and malformed drill on a Dataproc cluster in live mode (30 s trigger),
+run `run-20261212T070344Z`, simulated data. Final counts matched the ground truth: Bronze 2039,
+Silver 1013, dead letter 1007, no repeated keys. Cluster ready in 240 s and deleted afterwards.
+
+### Postmortem (drill): streaming job killed
+
+**Timeline:** published 400 events, one batch landed them. Published 300 more and killed the
+Dataproc job; no batch for those had landed. Published 319 while it was down. Restarted with the
+same checkpoint and namespace.
+
+**Result:** all 1019 sends accounted for, 108 s from the kill to complete (includes publishing,
+job submission and Spark start; polled every 15 s). The restarted job read 1019 rows while only
+619 were missing from Bronze, so the 400 already stored were delivered again. No duplicates.
+
+**Why redelivery happened:** the 400 were written but apparently not yet acked. This fits the
+connector acking only on Spark's source commit (from its source code).
+
+**Not proven:** a kill in the middle of a write (between the three MERGEs), and loss of a node.
+
+**Prevention / follow-up:** keep every sink an idempotent MERGE. Check the unacked-age alert
+against a quiet stream when monitoring is built.
+
+### Postmortem (drill): 1,000 malformed events
+
+**Timeline:** published 1,000 broken events to the running job, then 20 valid ones.
+
+**Result:** one batch of 1,000 in 7.4 s. Dead letter ended at 1007 (7 from the plan plus 1,000).
+The job stayed RUNNING and the 20 valid events reached Silver. Silver has 4 snapshots and Bronze
+5: consistent with the all-malformed batch skipping the Silver write.
+
+**Gap:** nothing alerted anyone. The dead-letter alert and its threshold are still TBD.
