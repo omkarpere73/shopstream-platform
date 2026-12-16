@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+# CDC session in dev (ticket #106). Creates Cloud SQL and a Datastream stream, runs the checks and
+# ALWAYS tears everything down on exit, success or failure. THIS COSTS MONEY while it runs.
+#
+#   caffeinate -i bash scripts/cdc-session-dev.sh
+#
+# Steps: plan and create Cloud SQL, load the first half of the change log, set up replication,
+# create the stream, wait for the backfill to match, apply the second half, wait for BigQuery to
+# match, measure latency with probe rows, tear down. Needs Docker? No. Needs bq, gcloud, terraform.
+cd "$(dirname "$0")/.." || exit 1
+set -euo pipefail
+export CLOUDSDK_CORE_DISABLE_PROMPTS=1
+
+PROJECT=shopstream-dev
+REGION=asia-south1
+DATASET=bronze_cdc
+PUBLICATION=shopstream_pub # must match terraform/envs/dev/main.tf
+SLOT=shopstream_slot       # must match terraform/envs/dev/main.tf
+SEED="${SEED:-7}"
+COUNT="${COUNT:-500}"
+SPLIT="${SPLIT:-250}"
+ROUNDS="${ROUNDS:-3}"
+PY=.venv/bin/python
+TF="terraform -chdir=terraform/envs/dev"
+RUN_ID="run-$(date -u +%Y%m%dT%H%M%SZ)"
+LOGS="/tmp/shopstream_cdc/$RUN_ID"
+WORK="$(mktemp -d)" # plan files hold passwords: never copied out, deleted at the end
+mkdir -p "$LOGS"
+chmod 700 "$WORK"
+APPLIED=0
+CLEAN_TABLES=0
+BEGIN=$SECONDS
+
+list_tables() {
+  bq --project_id="$PROJECT" --location="$REGION" --format=csv query --nouse_legacy_sql \
+    "SELECT table_name FROM \`$PROJECT.$DATASET.INFORMATION_SCHEMA.TABLES\`" | tail -n +2
+}
+
+teardown() {
+  local status=$?
+  trap - EXIT INT TERM
+  set +e
+  echo "== teardown (always runs) =="
+  if [ "$APPLIED" = "1" ]; then
+    $TF apply -input=false -no-color -auto-approve -var cdc_enabled=false \
+      -var cdc_stream_enabled=false < /dev/null > "$LOGS/teardown.log" 2>&1
+    echo "terraform teardown exit code: $?"
+    grep -E "Apply complete|Error" "$LOGS/teardown.log" | head -n 5
+  fi
+  if [ "$CLEAN_TABLES" = "1" ]; then
+    for t in $(list_tables 2> /dev/null); do
+      bq rm -f -t "$PROJECT:$DATASET.$t" > /dev/null 2>&1 && echo "deleted table $DATASET.$t"
+    done
+  fi
+  echo "-- left over (each list below should be empty):"
+  gcloud sql instances list --project="$PROJECT" --format="value(name)"
+  gcloud datastream streams list --location="$REGION" --project="$PROJECT" --format="value(name)"
+  gcloud datastream connection-profiles list --location="$REGION" --project="$PROJECT" \
+    --format="value(name)"
+  echo "-- if anything is listed, delete it by hand: gcloud sql instances delete NAME --project=$PROJECT"
+  rm -rf "$WORK"
+  echo "logs: $LOGS | session $((SECONDS - BEGIN)) s | exit status $status"
+  exit "$status"
+}
+trap teardown EXIT
+trap 'exit 130' INT TERM
+
+echo "== preflight =="
+command -v bq > /dev/null || { echo "STOP: bq not found"; exit 1; }
+$PY -c "import psycopg"
+[ -z "$(gcloud sql instances list --project="$PROJECT" --format='value(name)')" ] \
+  || { echo "STOP: a Cloud SQL instance already exists"; exit 1; }
+[ -z "$(gcloud datastream streams list --location="$REGION" --project="$PROJECT" --format='value(name)')" ] \
+  || { echo "STOP: a Datastream stream already exists"; exit 1; }
+[ -z "$(list_tables)" ] || { echo "STOP: $DATASET already holds tables"; exit 1; }
+CLEAN_TABLES=1
+IP="$(curl -fsS --max-time 10 https://checkip.amazonaws.com | tr -d '[:space:]')"
+[[ "$IP" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "STOP: no IPv4 address from the check"; exit 1; }
+echo "preflight ok (run $RUN_ID)"
+
+echo "== 1. plan: APIs, Cloud SQL and connection profiles (expect exactly 11 to add) =="
+$TF plan -input=false -no-color -out="$WORK/p1.plan" -var cdc_enabled=true \
+  -var cdc_stream_enabled=false -var "admin_ip_cidr=$IP/32" < /dev/null > "$LOGS/plan1.log" 2>&1 \
+  || { tail -n 30 "$LOGS/plan1.log"; exit 1; }
+grep -E "will be created|^Plan:" "$LOGS/plan1.log"
+grep -q "^Plan: 11 to add, 0 to change, 0 to destroy\.$" "$LOGS/plan1.log" \
+  || { echo "STOP: not the expected 11 to add"; exit 1; }
+
+echo "== 1. apply: Cloud SQL takes a while and billing starts now =="
+APPLIED=1
+t=$SECONDS
+$TF apply -input=false -no-color "$WORK/p1.plan" < /dev/null 2>&1 | tee "$LOGS/apply1.log"
+T_INSTANCE=$((SECONDS - t))
+INSTANCE="$($TF output -raw cdc_instance_name)"
+PGHOST="$($TF output -raw cdc_public_ip)"
+DBNAME="$($TF output -raw cdc_database_name)"
+DS_USER="$($TF output -raw cdc_datastream_user)"
+STREAM_ID="shopstream-dev-cdc"
+echo "instance ready after $T_INSTANCE s: $INSTANCE"
+
+echo "== 2. connect as postgres (the docs' fallback user) and prepare the data =="
+PG_PASS="$(openssl rand -hex 16)"
+gcloud sql users set-password postgres --instance="$INSTANCE" --project="$PROJECT" \
+  --password="$PG_PASS" > "$LOGS/setpw.log" 2>&1 || { tail -n 10 "$LOGS/setpw.log"; exit 1; }
+export PGHOST PGUSER=postgres PGPASSWORD="$PG_PASS" PGDATABASE="$DBNAME" PGPORT=5432
+tries=0
+until $PY -c "import psycopg; psycopg.connect('', connect_timeout=5).close()" 2> /dev/null; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 24 ] || { echo "STOP: cannot connect to $PGHOST after 2 minutes"; exit 1; }
+  sleep 5
+done
+echo "connected"
+$PY simulator/run_order_simulator.py --seed "$SEED" --count "$COUNT" --out-dir "$WORK/oltp"
+sed -n "1,${SPLIT}p" "$WORK/oltp/changes.jsonl" > "$WORK/oltp/part1.jsonl"
+sed -n "$((SPLIT + 1)),\$p" "$WORK/oltp/changes.jsonl" > "$WORK/oltp/part2.jsonl"
+$PY simulator/apply_changes.py --changes "$WORK/oltp/part1.jsonl" --init-schema --apply --verify
+$PY simulator/setup_replication.py --datastream-user "$DS_USER" --publication "$PUBLICATION" \
+  --slot "$SLOT"
+
+echo "== 3. plan and create the stream (expect exactly 1 to add) =="
+$TF plan -input=false -no-color -out="$WORK/p2.plan" -var cdc_enabled=true \
+  -var cdc_stream_enabled=true -var "admin_ip_cidr=$IP/32" < /dev/null > "$LOGS/plan2.log" 2>&1 \
+  || { tail -n 30 "$LOGS/plan2.log"; exit 1; }
+grep -E "will be (created|updated)|^Plan:" "$LOGS/plan2.log"
+grep -qE "^Plan: 1 to add, [0-9]+ to change, 0 to destroy\.$" "$LOGS/plan2.log" \
+  || { echo "STOP: not the expected 1 to add"; exit 1; }
+t=$SECONDS
+$TF apply -input=false -no-color "$WORK/p2.plan" < /dev/null 2>&1 | tee "$LOGS/apply2.log" \
+  || { echo "STOP: stream creation failed (see above)"; exit 1; }
+T_STREAM=$((SECONDS - t))
+echo "stream created after $T_STREAM s; state: $(gcloud datastream streams describe "$STREAM_ID" \
+  --location="$REGION" --project="$PROJECT" --format='value(state)')"
+
+diag() {
+  gcloud datastream streams describe "$STREAM_ID" --location="$REGION" --project="$PROJECT" \
+    --format="yaml(state,errors)" || true
+}
+bq_check() {  # bq_check CHANGES_FILE TIMEOUT INTERVAL LOGNAME
+  $PY simulator/verify_bigquery.py --changes "$1" --project "$PROJECT" --location "$REGION" \
+    --dataset "$DATASET" --timeout-seconds "$2" --interval-seconds "$3" 2>&1 | tee "$LOGS/$4.log"
+}
+
+echo "== 4. backfill: BigQuery must match the first $SPLIT changes (expect 35 customers, 70 orders) =="
+t=$SECONDS
+bq_check "$WORK/oltp/part1.jsonl" 900 15 verify_backfill || { diag; exit 1; }
+T_BACKFILL=$((SECONDS - t))
+
+echo "== 5. apply the other changes; BigQuery must match all of them (expect 61 and 144) =="
+t=$SECONDS
+$PY simulator/apply_changes.py --changes "$WORK/oltp/part2.jsonl" --apply
+$PY simulator/apply_changes.py --changes "$WORK/oltp/changes.jsonl" --verify
+bq_check "$WORK/oltp/changes.jsonl" 600 5 verify_cdc || { diag; exit 1; }
+T_CDC=$((SECONDS - t))
+
+echo "== 6. latency probes: insert, update and delete one customer, $ROUNDS rounds =="
+$PY simulator/measure_cdc_latency.py --project "$PROJECT" --location "$REGION" \
+  --dataset "$DATASET" --rounds "$ROUNDS" 2>&1 | tee "$LOGS/latency.log" || { diag; exit 1; }
+echo "== final check after the probes (they were deleted again) =="
+bq_check "$WORK/oltp/changes.jsonl" 120 5 verify_final || { diag; exit 1; }
+
+echo "TIMINGS instance_ready_s=$T_INSTANCE stream_create_s=$T_STREAM backfill_match_s=$T_BACKFILL" \
+  "second_half_match_s=$T_CDC"
+echo "SESSION RESULT: all checks passed. Read Billing afterwards; nothing was priced in advance."
