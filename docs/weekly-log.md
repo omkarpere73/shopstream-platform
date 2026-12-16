@@ -389,3 +389,17 @@ The job stayed RUNNING and the 20 valid events reached Silver. Silver has 4 snap
 5: consistent with the all-malformed batch skipping the Silver write.
 
 **Gap:** nothing alerted anyone. The dead-letter alert and its threshold are still TBD.
+
+## CDC block start, 12 Dec 2026
+
+**Done:** ticket #102: local Postgres 17 source (schema, change applier, check). 500 changes
+from seed 7 give 61 customers and 144 orders, matched on every column, unchanged by a rerun.
+Ticket #104: Terraform modules for Cloud SQL and Datastream, off by default (ADR-012).
+
+**Checked in the docs (12 Dec 2026):** Datastream supports Postgres 10 and later; Cloud SQL
+needs the cloudsql.logical_decoding flag, a publication, a replication slot and a user with
+REPLICATION; merge mode keeps no change history, append-only does; the Mumbai allowlist has five
+addresses; the sources disagree on reusing a deleted Cloud SQL instance name.
+
+**Not verified:** Cloud SQL and Datastream prices in Mumbai, logical decoding on the chosen tier,
+Datastream service agent access to bronze_cdc, the real CDC lag.
