@@ -291,6 +291,7 @@ Every non-obvious choice gets an ADR in `docs/adr/` (Context, Options considered
 | ADR-009 | Lean scope and deliberate deviations from the guide | Accepted | docs/adr/009-lean-scope-and-guide-deviations.md |
 | ADR-010 | Pub/Sub to Spark connector: open-source first, time-boxed, with fallbacks | Accepted | docs/adr/010-pubsub-spark-connector.md |
 | ADR-011 | Streaming dedupe on event_id with an arrival-time watermark; Iceberg MERGE as the final guarantee | Accepted | docs/adr/011-streaming-dedupe.md |
+| ADR-012 | CDC source connectivity, naming, secrets and write mode | Accepted | docs/adr/012-cdc-source-connectivity-and-write-mode.md |
 ## 7. Risks and mitigations
 
 | Risk | Likelihood | Impact | Mitigation |

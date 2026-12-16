@@ -8,8 +8,10 @@ resource "google_project_service" "apis" {
     "bigquery.googleapis.com",
     "compute.googleapis.com",
     "dataproc.googleapis.com",
+    "datastream.googleapis.com",
     "iam.googleapis.com",
     "pubsub.googleapis.com",
+    "sqladmin.googleapis.com",
     "storage.googleapis.com",
   ])
 
@@ -84,4 +86,57 @@ module "dataproc" {
   labels           = var.labels
 
   depends_on = [google_project_service.apis]
+}
+
+locals {
+  # Datastream public addresses for Mumbai (asia-south1), from the Datastream docs page
+  # "IP allowlists and regions", checked 12 Dec 2026. Check the page again before relying on it.
+  datastream_ips = [
+    "34.93.10.146",
+    "35.200.143.183",
+    "34.93.118.120",
+    "35.200.183.209",
+    "34.93.102.253",
+  ]
+
+  cdc_authorized_networks = merge(
+    { for ip in local.datastream_ips : "datastream-${replace(ip, ".", "-")}" => "${ip}/32" },
+    var.admin_ip_cidr == "" ? {} : { "admin" = var.admin_ip_cidr },
+  )
+}
+
+module "cloudsql" {
+  source = "../../modules/cloudsql_postgres"
+
+  enabled             = var.cdc_enabled
+  project_id          = var.project_id
+  region              = var.region
+  name_prefix         = "shopstream-dev-oltp"
+  database_name       = "shopstream"
+  authorized_networks = local.cdc_authorized_networks
+  labels              = var.labels
+
+  depends_on = [google_project_service.apis]
+}
+
+module "datastream" {
+  source = "../../modules/datastream_postgres_bq"
+
+  enabled          = var.cdc_enabled
+  stream_enabled   = var.cdc_stream_enabled
+  project_id       = var.project_id
+  region           = var.region
+  name_prefix      = "shopstream-dev"
+  source_hostname  = module.cloudsql.public_ip_address
+  source_database  = module.cloudsql.database_name
+  source_username  = module.cloudsql.datastream_user
+  source_password  = module.cloudsql.datastream_password
+  publication      = "shopstream_pub"
+  replication_slot = "shopstream_slot"
+  tables           = ["customers", "orders"]
+  # Same dataset as module.bigquery creates above.
+  bigquery_dataset_id = "bronze_cdc"
+  labels              = var.labels
+
+  depends_on = [google_project_service.apis, module.bigquery]
 }
