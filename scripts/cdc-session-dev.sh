@@ -65,6 +65,25 @@ teardown() {
 trap teardown EXIT
 trap 'exit 130' INT TERM
 
+connect_diagnostics() {
+  echo "== connection diagnostics (nothing here changes anything) =="
+  echo "-- last connection errors:"
+  tail -n 6 "$LOGS/connect_error.txt" || true
+  echo "-- the instance as Google reports it:"
+  gcloud sql instances describe "$INSTANCE" --project="$PROJECT" \
+    --format="yaml(state,ipAddresses,settings.ipConfiguration.authorizedNetworks)" || true
+  echo "-- users on the instance:"
+  gcloud sql users list --instance="$INSTANCE" --project="$PROJECT" --format="value(name)" || true
+  echo "-- plain TCP test to $PGHOST port 5432:"
+  nc -vz -G 5 "$PGHOST" 5432 2>&1 || true
+  echo "-- my public IPv4 now: $(curl -4 -fsS --max-time 10 https://checkip.amazonaws.com || echo unknown)"
+  echo "-- the address I put on the allowlist: $IP"
+  echo "-- the caller address Google logged for recent Cloud SQL admin calls (filter not verified):"
+  gcloud logging read '(protoPayload.serviceName="sqladmin.googleapis.com" OR protoPayload.serviceName="cloudsql.googleapis.com")' \
+    --project="$PROJECT" --freshness=1h --limit=3 \
+    --format="value(protoPayload.methodName,protoPayload.requestMetadata.callerIp)" || true
+}
+
 echo "== preflight =="
 command -v bq > /dev/null || { echo "STOP: bq not found"; exit 1; }
 $PY -c "import psycopg"
@@ -108,9 +127,15 @@ gcloud sql users set-password postgres --instance="$INSTANCE" --project="$PROJEC
   --password="$PG_PASS" > "$LOGS/setpw.log" 2>&1 || { tail -n 10 "$LOGS/setpw.log"; exit 1; }
 export PGHOST PGUSER=postgres PGPASSWORD="$PG_PASS" PGDATABASE="$DBNAME" PGPORT=5432
 tries=0
-until $PY -c "import psycopg; psycopg.connect('', connect_timeout=5).close()" 2> /dev/null; do
+until $PY -c "import psycopg; psycopg.connect('', connect_timeout=5).close()" \
+  2> "$LOGS/connect_error.txt"; do
   tries=$((tries + 1))
-  [ "$tries" -lt 24 ] || { echo "STOP: cannot connect to $PGHOST after 2 minutes"; exit 1; }
+  echo "  connect attempt $tries failed: $(tail -n 1 "$LOGS/connect_error.txt" | cut -c1-220)"
+  if [ "$tries" -ge 12 ]; then
+    connect_diagnostics
+    echo "STOP: cannot connect to $PGHOST"
+    exit 1
+  fi
   sleep 5
 done
 echo "connected"

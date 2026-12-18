@@ -430,3 +430,26 @@ preflight check fails closed.
 
 **Prevention:** after any "create A, then use A" step, name the dependency or split the phase.
 Checks must treat a failing command as a stop.
+
+### Postmortem: second CDC session stopped at the laptop connection (18 Dec 2026)
+
+**Timeline (run run-20261218T175658Z, simulated data, 635 s in total):** preflight ok with no
+gcloud errors. Plan: 7 to add. The Cloud SQL instance was ready after 188 s (3 m 1 s in
+Terraform); the database and both users were created; the postgres password was set. My laptop
+then could not connect to the instance for the whole retry window and the script stopped.
+Teardown destroyed all 7 resources and the lists afterwards were empty.
+
+**What we know:** the first session's fix removed the credentials failure from the path, but
+this step was never reached before. A local check (net-check.sh) showed a stable public IPv4
+address across three services and five repeats, an open outbound port 5432 to a test service,
+and an IPv6 address as well. So a blocked port or a changing address look unlikely.
+
+**What we do not know:** the actual connection error. My script sent it to /dev/null, so the
+reason (timeout, rejected address, wrong password, TLS) is unknown.
+
+**Fix:** the retry loop now prints each error, and on failure the script prints the instance's
+allowlist, the user list, a plain TCP test, the current public IPv4 and the caller address
+Google logged for the admin calls (that log filter is not verified).
+
+**Prevention:** never discard the error of a step that can fail; a retry loop must show why it
+retries.
