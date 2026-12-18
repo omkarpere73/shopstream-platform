@@ -403,3 +403,30 @@ addresses; the sources disagree on reusing a deleted Cloud SQL instance name.
 
 **Not verified:** Cloud SQL and Datastream prices in Mumbai, logical decoding on the chosen tier,
 Datastream service agent access to bronze_cdc, the real CDC lag.
+
+### Postmortem: first CDC session stopped at the source connection profile (16 Dec 2026)
+
+**Timeline (run run-20261216T082852Z, simulated data, 455 s in total):** preflight reported ok.
+Plan: 11 to add. The two APIs were enabled in 27 s. The Cloud SQL instance was ready after
+4 m 1 s, then the database and both users were created. The Datastream source connection
+profile failed validation with BAD_CREDENTIALS (password authentication failed for user
+datastream). Teardown destroyed 8 resources and the lists afterwards were empty.
+
+**What worked:** the plan gate, the always-run teardown, and the network path: Datastream
+reached the database and got an authentication error, not a timeout, so the allowlist works.
+
+**Cause (likely, not proven):** the profile did not depend on the user resource, so Terraform
+created both at the same moment. Datastream checks the credentials when a profile is created
+(the check is named VALIDATE_CONNECTIVITY), and Postgres answers "password authentication
+failed" for a user that does not exist yet. I had assumed profiles were not validated.
+
+**Also found:** the preflight said ok although two gcloud list commands had failed (APIs were
+disabled): an error produced empty output and the check read it as "nothing exists". The BigQuery
+destination profile took 3 m 54 s; the cause is not verified (first use of the API is a guess).
+
+**Fix:** profiles are created together with the stream, after the users exist and after a login
+test as the datastream user; the module outputs now depend on the user and the database; every
+preflight check fails closed.
+
+**Prevention:** after any "create A, then use A" step, name the dependency or split the phase.
+Checks must treat a failing command as a stop.

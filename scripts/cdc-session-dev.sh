@@ -68,23 +68,27 @@ trap 'exit 130' INT TERM
 echo "== preflight =="
 command -v bq > /dev/null || { echo "STOP: bq not found"; exit 1; }
 $PY -c "import psycopg"
-[ -z "$(gcloud sql instances list --project="$PROJECT" --format='value(name)')" ] \
-  || { echo "STOP: a Cloud SQL instance already exists"; exit 1; }
-[ -z "$(gcloud datastream streams list --location="$REGION" --project="$PROJECT" --format='value(name)')" ] \
-  || { echo "STOP: a Datastream stream already exists"; exit 1; }
-[ -z "$(list_tables)" ] || { echo "STOP: $DATASET already holds tables"; exit 1; }
+# Every check fails closed: a command that errors is a STOP, never "nothing found".
+found="$(gcloud sql instances list --project="$PROJECT" --format='value(name)')" \
+  || { echo "STOP: cannot list Cloud SQL instances"; exit 1; }
+[ -z "$found" ] || { echo "STOP: a Cloud SQL instance already exists: $found"; exit 1; }
+found="$(gcloud datastream streams list --location="$REGION" --project="$PROJECT" --format='value(name)')" \
+  || { echo "STOP: cannot list Datastream streams"; exit 1; }
+[ -z "$found" ] || { echo "STOP: a Datastream stream already exists: $found"; exit 1; }
+found="$(list_tables)" || { echo "STOP: cannot list tables in $DATASET"; exit 1; }
+[ -z "$found" ] || { echo "STOP: $DATASET already holds tables: $found"; exit 1; }
 CLEAN_TABLES=1
 IP="$(curl -fsS --max-time 10 https://checkip.amazonaws.com | tr -d '[:space:]')"
 [[ "$IP" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "STOP: no IPv4 address from the check"; exit 1; }
 echo "preflight ok (run $RUN_ID)"
 
-echo "== 1. plan: APIs, Cloud SQL and connection profiles (expect exactly 11 to add) =="
+echo "== 1. plan: Cloud SQL, database and users (expect exactly 7 to add) =="
 $TF plan -input=false -no-color -out="$WORK/p1.plan" -var cdc_enabled=true \
   -var cdc_stream_enabled=false -var "admin_ip_cidr=$IP/32" < /dev/null > "$LOGS/plan1.log" 2>&1 \
   || { tail -n 30 "$LOGS/plan1.log"; exit 1; }
 grep -E "will be created|^Plan:" "$LOGS/plan1.log"
-grep -q "^Plan: 11 to add, 0 to change, 0 to destroy\.$" "$LOGS/plan1.log" \
-  || { echo "STOP: not the expected 11 to add"; exit 1; }
+grep -q "^Plan: 7 to add, 0 to change, 0 to destroy\.$" "$LOGS/plan1.log" \
+  || { echo "STOP: not the expected 7 to add"; exit 1; }
 
 echo "== 1. apply: Cloud SQL takes a while and billing starts now =="
 APPLIED=1
@@ -116,14 +120,17 @@ sed -n "$((SPLIT + 1)),\$p" "$WORK/oltp/changes.jsonl" > "$WORK/oltp/part2.jsonl
 $PY simulator/apply_changes.py --changes "$WORK/oltp/part1.jsonl" --init-schema --apply --verify
 $PY simulator/setup_replication.py --datastream-user "$DS_USER" --publication "$PUBLICATION" \
   --slot "$SLOT"
+DS_PASS="$($TF output -raw cdc_datastream_password)"
+echo "login test as the datastream user (expect 35 customers):"
+PGUSER="$DS_USER" PGPASSWORD="$DS_PASS" $PY -c "import psycopg; c = psycopg.connect('', connect_timeout=10); print('datastream can log in; customers rows:', c.execute('SELECT count(*) FROM customers').fetchone()[0])"
 
-echo "== 3. plan and create the stream (expect exactly 1 to add) =="
+echo "== 3. plan and create the connection profiles and the stream (expect exactly 3 to add) =="
 $TF plan -input=false -no-color -out="$WORK/p2.plan" -var cdc_enabled=true \
   -var cdc_stream_enabled=true -var "admin_ip_cidr=$IP/32" < /dev/null > "$LOGS/plan2.log" 2>&1 \
   || { tail -n 30 "$LOGS/plan2.log"; exit 1; }
 grep -E "will be (created|updated)|^Plan:" "$LOGS/plan2.log"
-grep -qE "^Plan: 1 to add, [0-9]+ to change, 0 to destroy\.$" "$LOGS/plan2.log" \
-  || { echo "STOP: not the expected 1 to add"; exit 1; }
+grep -qE "^Plan: 3 to add, [0-9]+ to change, 0 to destroy\.$" "$LOGS/plan2.log" \
+  || { echo "STOP: not the expected 3 to add"; exit 1; }
 t=$SECONDS
 $TF apply -input=false -no-color "$WORK/p2.plan" < /dev/null 2>&1 | tee "$LOGS/apply2.log" \
   || { echo "STOP: stream creation failed (see above)"; exit 1; }

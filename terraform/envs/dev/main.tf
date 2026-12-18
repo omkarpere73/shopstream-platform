@@ -122,7 +122,7 @@ module "cloudsql" {
 module "datastream" {
   source = "../../modules/datastream_postgres_bq"
 
-  enabled          = var.cdc_enabled
+  enabled          = var.cdc_enabled && var.cdc_stream_enabled
   stream_enabled   = var.cdc_stream_enabled
   project_id       = var.project_id
   region           = var.region
