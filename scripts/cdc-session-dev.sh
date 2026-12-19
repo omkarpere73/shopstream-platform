@@ -21,6 +21,7 @@ COUNT="${COUNT:-500}"
 SPLIT="${SPLIT:-250}"
 ROUNDS="${ROUNDS:-3}"
 PY=.venv/bin/python
+$PY -c "import psycopg" || { echo "STOP: psycopg not importable with $PY"; exit 1; }
 TF="terraform -chdir=terraform/envs/dev"
 RUN_ID="run-$(date -u +%Y%m%dT%H%M%SZ)"
 LOGS="/tmp/shopstream_cdc/$RUN_ID"
@@ -71,9 +72,10 @@ connect_diagnostics() {
   tail -n 6 "$LOGS/connect_error.txt" || true
   echo "-- the instance as Google reports it:"
   gcloud sql instances describe "$INSTANCE" --project="$PROJECT" \
-    --format="yaml(state,ipAddresses,settings.ipConfiguration.authorizedNetworks)" || true
+    --format="yaml(state,ipAddresses,settings.ipConfiguration)" || true
   echo "-- users on the instance:"
   gcloud sql users list --instance="$INSTANCE" --project="$PROJECT" --format="value(name)" || true
+  echo "-- PGHOST=$PGHOST (compare with ipAddresses above)"
   echo "-- plain TCP test to $PGHOST port 5432:"
   nc -vz -G 5 "$PGHOST" 5432 2>&1 || true
   echo "-- my public IPv4 now: $(curl -4 -fsS --max-time 10 https://checkip.amazonaws.com || echo unknown)"
@@ -82,6 +84,27 @@ connect_diagnostics() {
   gcloud logging read '(protoPayload.serviceName="sqladmin.googleapis.com" OR protoPayload.serviceName="cloudsql.googleapis.com")' \
     --project="$PROJECT" --freshness=1h --limit=3 \
     --format="value(protoPayload.methodName,protoPayload.requestMetadata.callerIp)" || true
+  echo "-- Postgres server log, last hour (empty is inconclusive; filter not verified):"
+  gcloud logging read 'resource.type="cloudsql_database" AND logName:"postgres.log"' \
+    --project="$PROJECT" --freshness=1h --limit=10 \
+    --format="value(timestamp,textPayload)" || true
+}
+
+hold_and_probe() {
+  local hold="${HOLD_ON_FAIL_SECONDS:-0}" waited=0
+  [[ "$hold" =~ ^[0-9]+$ ]] || hold=0
+  [ "$hold" -le 900 ] || hold=900
+  [ "$hold" -gt 0 ] || return 0
+  echo "== holding the instance up to ${hold}s, probing every 30s (billed meanwhile; teardown follows) =="
+  while [ "$waited" -lt "$hold" ]; do
+    sleep 30
+    waited=$((waited + 30))
+    if $PY -c "import psycopg; psycopg.connect('', connect_timeout=5).close()" 2> "$LOGS/hold_error.txt"; then
+      echo "  probe at ${waited}s: CONNECTED (so the failure was timing, not a block)"
+      return 0
+    fi
+    echo "  probe at ${waited}s failed: $(tail -n 1 "$LOGS/hold_error.txt" | cut -c1-220)"
+  done
 }
 
 echo "== preflight =="
@@ -97,7 +120,7 @@ found="$(gcloud datastream streams list --location="$REGION" --project="$PROJECT
 found="$(list_tables)" || { echo "STOP: cannot list tables in $DATASET"; exit 1; }
 [ -z "$found" ] || { echo "STOP: $DATASET already holds tables: $found"; exit 1; }
 CLEAN_TABLES=1
-IP="$(curl -fsS --max-time 10 https://checkip.amazonaws.com | tr -d '[:space:]')"
+IP="$(curl -4 -fsS --max-time 10 https://checkip.amazonaws.com | tr -d '[:space:]')"
 [[ "$IP" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "STOP: no IPv4 address from the check"; exit 1; }
 echo "preflight ok (run $RUN_ID)"
 
@@ -133,6 +156,7 @@ until $PY -c "import psycopg; psycopg.connect('', connect_timeout=5).close()" \
   echo "  connect attempt $tries failed: $(tail -n 1 "$LOGS/connect_error.txt" | cut -c1-220)"
   if [ "$tries" -ge 12 ]; then
     connect_diagnostics
+    hold_and_probe
     echo "STOP: cannot connect to $PGHOST"
     exit 1
   fi

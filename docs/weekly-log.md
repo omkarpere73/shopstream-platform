@@ -453,3 +453,19 @@ Google logged for the admin calls (that log filter is not verified).
 
 **Prevention:** never discard the error of a step that can fail; a retry loop must show why it
 retries.
+
+### Update: free checks before the third CDC session (19 Dec 2026)
+
+**Ruled out without spending anything:** the Python client (psycopg 3.3.10 and libpq import
+cleanly from the repo venv); environment variables (all exported before the connect loop); the
+password (generated once, hex only, set and exported from the same value); the log directory
+(created before the redirect); the IP guard (the script rejects anything that is not a plain IPv4
+address); the CIDR format (/32, validated in Terraform); ipv4_enabled = true; no SSL requirement in
+Terraform; the cdc_public_ip output wiring (public_ip_address of the instance).
+
+**Still open:** what the live instance reports. The script now prints the full ipConfiguration,
+PGHOST next to the instance addresses, the Postgres server log, and can hold the instance for a
+bounded window while it re-probes every 30 s.
+
+**Prevention:** every external client dependency gets a free local preflight before any paid
+resource is created. A retry loop must show why it retries.
