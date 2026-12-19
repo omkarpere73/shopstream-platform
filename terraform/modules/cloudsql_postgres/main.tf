@@ -80,6 +80,9 @@ resource "google_sql_user" "admin" {
   project  = var.project_id
   instance = google_sql_database_instance.this[0].name
   password = random_password.admin[0].result
+
+  # The instance is deleted as a whole; dropping roles first fails when they own objects.
+  deletion_policy = "ABANDON"
 }
 
 resource "google_sql_user" "datastream" {
@@ -89,4 +92,7 @@ resource "google_sql_user" "datastream" {
   project  = var.project_id
   instance = google_sql_database_instance.this[0].name
   password = random_password.datastream[0].result
+
+  # The instance is deleted as a whole; dropping roles first fails when they own objects.
+  deletion_policy = "ABANDON"
 }

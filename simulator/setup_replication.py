@@ -43,6 +43,11 @@ def grant_statements(datastream_user: str) -> list[str]:
     ]
 
 
+def connecting_user_statement(connecting_user: str) -> str:
+    """Datastream guide prerequisite: the user that creates the slot needs REPLICATION."""
+    return f"ALTER USER {check_identifier(connecting_user)} WITH REPLICATION"
+
+
 def publication_statement(publication: str) -> str:
     """Publication for the replicated tables only, which keeps the load low (docs advice)."""
     tables = ", ".join(f"{SCHEMA}.{table}" for table in TABLES)
@@ -55,6 +60,10 @@ def prepare(connection: "Connection", user: str, publication: str, slot: str) ->
     wal_level = connection.execute("SHOW wal_level").fetchone()
     if wal_level is None or wal_level[0] != "logical":
         raise RuntimeError(f"wal_level is {wal_level}, expected logical (is the flag set?)")
+    current = connection.execute("SELECT current_user").fetchone()
+    if current is None:
+        raise RuntimeError("could not read current_user")
+    connection.execute(connecting_user_statement(current[0]))
     for statement in grant_statements(user):
         connection.execute(statement)
     exists = connection.execute("SELECT 1 FROM pg_publication WHERE pubname = %s", (publication,))

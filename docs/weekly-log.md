@@ -469,3 +469,29 @@ bounded window while it re-probes every 30 s.
 
 **Prevention:** every external client dependency gets a free local preflight before any paid
 resource is created. A retry loop must show why it retries.
+
+### Postmortem: third CDC session, slot creation and teardown failed (19 Dec 2026)
+
+**Timeline (run run-20261219T145145Z, simulated data, 355 s):** the instance was ready after
+285 s and the laptop connected on the first attempt. The 500-change simulation applied and
+matched the change log (35 customers, 70 orders). Slot creation then failed with "must be
+superuser or replication role". Teardown failed because role datastream could not be dropped
+(objects depended on it), so the instance stayed up until I deleted it by hand. Terraform
+state then listed resources for a deleted instance; I backed up the state and removed them
+with state rm after confirming the instance list was empty.
+
+**Root causes:** the connecting user lacked the REPLICATION attribute (the Datastream docs say
+to grant it before creating a slot); teardown tried to drop a role that had grants.
+
+**Unexplained:** why the second session could not connect. The third connected first time, so
+the earlier fix may have cured it. Not proven.
+
+**Fixes:** the connecting user now gets REPLICATION before the grants and the slot, with a unit
+test that fails if the order changes (checked by removing the line on purpose);
+deletion_policy ABANDON on both Cloud SQL users, verified with a plan (7 to add), so destroying
+the instance no longer tries to drop roles.
+
+**Prevention:** follow the vendor's privilege steps in order; unit-test SQL ordering with a
+fake connection; after every run list the instances and treat anything left over as an incident.
+
+**Cost:** to be filled in from the billing report (INR, three sessions plus the leftover instance).
