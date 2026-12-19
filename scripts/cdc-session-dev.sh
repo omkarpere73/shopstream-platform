@@ -41,11 +41,13 @@ teardown() {
   local status=$?
   trap - EXIT INT TERM
   set +e
+  local tf_rc=0 leftover="" need_state_rm=0 names n
   echo "== teardown (always runs) =="
   if [ "$APPLIED" = "1" ]; then
     $TF apply -input=false -no-color -auto-approve -var cdc_enabled=false \
       -var cdc_stream_enabled=false < /dev/null > "$LOGS/teardown.log" 2>&1
-    echo "terraform teardown exit code: $?"
+    tf_rc=$?
+    echo "terraform teardown exit code: $tf_rc"
     grep -E "Apply complete|Error" "$LOGS/teardown.log" | head -n 5
   fi
   if [ "$CLEAN_TABLES" = "1" ]; then
@@ -53,12 +55,34 @@ teardown() {
       bq rm -f -t "$PROJECT:$DATASET.$t" > /dev/null 2>&1 && echo "deleted table $DATASET.$t"
     done
   fi
+  # Fallback: the instance is the expensive part. If Terraform left one, delete it by name.
+  if names="$(gcloud sql instances list --project="$PROJECT" --format="value(name)" \
+    2> "$LOGS/sql_list.err")"; then
+    for n in $names; do
+      if [[ "$n" == shopstream-dev-oltp-* ]]; then
+        echo "FALLBACK: terraform did not remove $n; deleting it directly"
+        need_state_rm=1
+        gcloud sql instances delete "$n" --project="$PROJECT" --quiet || leftover="$leftover $n"
+      fi
+    done
+  else
+    echo "WARNING: cannot list instances: $(tail -n 1 "$LOGS/sql_list.err" | cut -c1-200)"
+    leftover="unknown"
+  fi
+  if [ "$need_state_rm" = "1" ] && [ -z "$leftover" ]; then
+    echo "instance gone; removing its stale entries from terraform state"
+    $TF state rm module.cloudsql || echo "state rm found nothing or failed: check by hand"
+  fi
   echo "-- left over (each list below should be empty):"
   gcloud sql instances list --project="$PROJECT" --format="value(name)"
   gcloud datastream streams list --location="$REGION" --project="$PROJECT" --format="value(name)"
   gcloud datastream connection-profiles list --location="$REGION" --project="$PROJECT" \
     --format="value(name)"
   echo "-- if anything is listed, delete it by hand: gcloud sql instances delete NAME --project=$PROJECT"
+  if [ "$status" -eq 0 ] && { [ -n "$leftover" ] || [ "$tf_rc" -ne 0 ]; }; then
+    echo "TEARDOWN NEEDED ATTENTION (terraform rc $tf_rc, leftover:${leftover:- none}): failing the run"
+    status=1
+  fi
   rm -rf "$WORK"
   echo "logs: $LOGS | session $((SECONDS - BEGIN)) s | exit status $status"
   exit "$status"
