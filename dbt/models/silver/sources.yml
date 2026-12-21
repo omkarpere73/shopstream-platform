@@ -1,0 +1,10 @@
+version: 2
+
+sources:
+  - name: cdc
+    description: >
+      Change log of customers. Today this is the free seed table. After a real
+      Datastream session, only this file and stg_customer_changes.sql change.
+    schema: silver_core
+    tables:
+      - name: seed_customer_changes

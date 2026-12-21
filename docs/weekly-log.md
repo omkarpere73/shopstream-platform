@@ -403,3 +403,95 @@ addresses; the sources disagree on reusing a deleted Cloud SQL instance name.
 
 **Not verified:** Cloud SQL and Datastream prices in Mumbai, logical decoding on the chosen tier,
 Datastream service agent access to bronze_cdc, the real CDC lag.
+
+### Postmortem: first CDC session stopped at the source connection profile (16 Dec 2026)
+
+**Timeline (run run-20261216T082852Z, simulated data, 455 s in total):** preflight reported ok.
+Plan: 11 to add. The two APIs were enabled in 27 s. The Cloud SQL instance was ready after
+4 m 1 s, then the database and both users were created. The Datastream source connection
+profile failed validation with BAD_CREDENTIALS (password authentication failed for user
+datastream). Teardown destroyed 8 resources and the lists afterwards were empty.
+
+**What worked:** the plan gate, the always-run teardown, and the network path: Datastream
+reached the database and got an authentication error, not a timeout, so the allowlist works.
+
+**Cause (likely, not proven):** the profile did not depend on the user resource, so Terraform
+created both at the same moment. Datastream checks the credentials when a profile is created
+(the check is named VALIDATE_CONNECTIVITY), and Postgres answers "password authentication
+failed" for a user that does not exist yet. I had assumed profiles were not validated.
+
+**Also found:** the preflight said ok although two gcloud list commands had failed (APIs were
+disabled): an error produced empty output and the check read it as "nothing exists". The BigQuery
+destination profile took 3 m 54 s; the cause is not verified (first use of the API is a guess).
+
+**Fix:** profiles are created together with the stream, after the users exist and after a login
+test as the datastream user; the module outputs now depend on the user and the database; every
+preflight check fails closed.
+
+**Prevention:** after any "create A, then use A" step, name the dependency or split the phase.
+Checks must treat a failing command as a stop.
+
+### Postmortem: second CDC session stopped at the laptop connection (18 Dec 2026)
+
+**Timeline (run run-20261218T175658Z, simulated data, 635 s in total):** preflight ok with no
+gcloud errors. Plan: 7 to add. The Cloud SQL instance was ready after 188 s (3 m 1 s in
+Terraform); the database and both users were created; the postgres password was set. My laptop
+then could not connect to the instance for the whole retry window and the script stopped.
+Teardown destroyed all 7 resources and the lists afterwards were empty.
+
+**What we know:** the first session's fix removed the credentials failure from the path, but
+this step was never reached before. A local check (net-check.sh) showed a stable public IPv4
+address across three services and five repeats, an open outbound port 5432 to a test service,
+and an IPv6 address as well. So a blocked port or a changing address look unlikely.
+
+**What we do not know:** the actual connection error. My script sent it to /dev/null, so the
+reason (timeout, rejected address, wrong password, TLS) is unknown.
+
+**Fix:** the retry loop now prints each error, and on failure the script prints the instance's
+allowlist, the user list, a plain TCP test, the current public IPv4 and the caller address
+Google logged for the admin calls (that log filter is not verified).
+
+**Prevention:** never discard the error of a step that can fail; a retry loop must show why it
+retries.
+
+### Update: free checks before the third CDC session (19 Dec 2026)
+
+**Ruled out without spending anything:** the Python client (psycopg 3.3.10 and libpq import
+cleanly from the repo venv); environment variables (all exported before the connect loop); the
+password (generated once, hex only, set and exported from the same value); the log directory
+(created before the redirect); the IP guard (the script rejects anything that is not a plain IPv4
+address); the CIDR format (/32, validated in Terraform); ipv4_enabled = true; no SSL requirement in
+Terraform; the cdc_public_ip output wiring (public_ip_address of the instance).
+
+**Still open:** what the live instance reports. The script now prints the full ipConfiguration,
+PGHOST next to the instance addresses, the Postgres server log, and can hold the instance for a
+bounded window while it re-probes every 30 s.
+
+**Prevention:** every external client dependency gets a free local preflight before any paid
+resource is created. A retry loop must show why it retries.
+
+### Postmortem: third CDC session, slot creation and teardown failed (19 Dec 2026)
+
+**Timeline (run run-20261219T145145Z, simulated data, 355 s):** the instance was ready after
+285 s and the laptop connected on the first attempt. The 500-change simulation applied and
+matched the change log (35 customers, 70 orders). Slot creation then failed with "must be
+superuser or replication role". Teardown failed because role datastream could not be dropped
+(objects depended on it), so the instance stayed up until I deleted it by hand. Terraform
+state then listed resources for a deleted instance; I backed up the state and removed them
+with state rm after confirming the instance list was empty.
+
+**Root causes:** the connecting user lacked the REPLICATION attribute (the Datastream docs say
+to grant it before creating a slot); teardown tried to drop a role that had grants.
+
+**Unexplained:** why the second session could not connect. The third connected first time, so
+the earlier fix may have cured it. Not proven.
+
+**Fixes:** the connecting user now gets REPLICATION before the grants and the slot, with a unit
+test that fails if the order changes (checked by removing the line on purpose);
+deletion_policy ABANDON on both Cloud SQL users, verified with a plan (7 to add), so destroying
+the instance no longer tries to drop roles.
+
+**Prevention:** follow the vendor's privilege steps in order; unit-test SQL ordering with a
+fake connection; after every run list the instances and treat anything left over as an incident.
+
+**Cost:** to be filled in from the billing report (INR, three sessions plus the leftover instance).

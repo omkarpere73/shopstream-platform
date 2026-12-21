@@ -9,8 +9,8 @@ output "public_ip_address" {
 }
 
 output "database_name" {
-  description = "Database name."
-  value       = var.database_name
+  description = "Database name. Read from the database resource, so anything using it waits for the database."
+  value       = coalesce(one(google_sql_database.this[*].name), var.database_name)
 }
 
 output "admin_user" {
@@ -30,7 +30,7 @@ output "datastream_user" {
 }
 
 output "datastream_password" {
-  description = "Datastream user password, or null when switched off. Also stored in state."
-  value       = one(random_password.datastream[*].result)
+  description = "Datastream user password, or null when switched off. Read from the user resource, so anything using it waits for the user. Also stored in state."
+  value       = one(google_sql_user.datastream[*].password)
   sensitive   = true
 }

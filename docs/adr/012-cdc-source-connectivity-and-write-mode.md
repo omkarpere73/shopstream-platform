@@ -29,3 +29,9 @@ Facts below come from the Datastream and Cloud SQL docs read on 12 Dec 2026.
 - dim_customer (SCD2) will come from dbt snapshots over the merged table. A snapshot sees the state at each run, so two changes between runs collapse into one. The history of address changes is therefore only as fine as the snapshot schedule.
 - Snapshots keep old values, including PII, after a source delete. The GDPR-style deletion story needs a decision in the governance block.
 - Not verified yet: the price of Cloud SQL and Datastream in Mumbai, whether logical decoding works on this tier, whether the Datastream service agent can write to bronze_cdc without extra roles, and the real lag against goal G3.
+
+## Amendment 16 Dec 2026
+
+Datastream validates the credentials when a connection profile is created, so the profiles are
+created in the same phase as the stream, after the database users exist and a login test as the
+datastream user has passed. Observed in the first session (see the weekly log postmortem).

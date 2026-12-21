@@ -63,3 +63,9 @@ output "cdc_stream_id" {
   description = "Datastream stream id, or null when switched off."
   value       = module.datastream.stream_id
 }
+
+output "cdc_datastream_password" {
+  description = "Datastream user password, for the login test in the session script."
+  value       = module.cloudsql.datastream_password
+  sensitive   = true
+}
