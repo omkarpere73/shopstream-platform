@@ -1,0 +1,23 @@
+version: 2
+
+models:
+  - name: stg_customer_changes
+    description: Typed view over the raw customer change log.
+    columns:
+      - name: change_id
+        tests: [not_null, unique]
+      - name: customer_id
+        tests: [not_null]
+      - name: op
+        tests:
+          - accepted_values:
+              arguments:
+                values: ['insert', 'update', 'delete']
+
+  - name: customers_current
+    description: One row per customer who currently exists (deleted customers excluded).
+    columns:
+      - name: customer_id
+        tests: [not_null, unique]
+      - name: email
+        description: PII (high). Gold does not expose it.

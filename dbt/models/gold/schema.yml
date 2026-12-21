@@ -1,0 +1,14 @@
+version: 2
+
+models:
+  - name: dim_customer
+    description: >
+      One row per customer version (SCD2). A customer whose latest change is a
+      delete has no current row. No raw PII is exposed here.
+    columns:
+      - name: customer_id
+        tests: [not_null]
+      - name: valid_from
+        tests: [not_null]
+      - name: is_current
+        tests: [not_null]

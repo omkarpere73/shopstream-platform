@@ -1,0 +1,13 @@
+# No secrets here. Auth uses your gcloud login (gcloud auth application-default login).
+# Run dbt with:  --profiles-dir .   and export GCP_PROJECT first.
+shopstream:
+  target: dev
+  outputs:
+    dev:
+      type: bigquery
+      method: oauth
+      project: "{{ env_var('GCP_PROJECT') }}"
+      dataset: silver_core
+      location: asia-south1
+      threads: 4
+      job_execution_timeout_seconds: 300
