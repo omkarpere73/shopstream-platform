@@ -9,9 +9,9 @@
 
 | Variant | Seconds | vs baseline |
 |---|---|---|
-| 1. Baseline (sort-merge join, no AQE) | 3.03 | 1.00x |
-| 2. AQE skew-join handling | 1.64 | 0.54x |
-| 3. Salting (16 buckets) | 3.20 | 1.06x |
-| 4. Broadcast join | 0.69 | 0.23x |
+| 1. Baseline (sort-merge join, no AQE) | 3.60 | 1.00x |
+| 2. AQE skew-join handling | 1.38 | 0.38x |
+| 3. Salting (16 buckets) | 4.67 | 1.30x |
+| 4. Broadcast join | 0.82 | 0.23x |
 
 All variants returned the same groups and row totals: True
