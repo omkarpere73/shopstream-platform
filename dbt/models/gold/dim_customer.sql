@@ -1,4 +1,4 @@
--- SCD Type 2 built straight from the change log (see docs/adr/010).
+-- SCD Type 2 built straight from the change log (see docs/adr/013).
 -- A new version starts when the address changes, or after a delete.
 -- Only city and state are exposed (guide section 8.5: no raw PII in Gold).
 with changes as (

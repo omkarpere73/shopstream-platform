@@ -1,4 +1,4 @@
-# ADR 010: Build the SCD2 customer dimension from the change log, not a dbt snapshot
+# ADR 013: Build the SCD2 customer dimension from the change log, not a dbt snapshot
 
 ## Context
 The guide says to use a dbt snapshot for `dim_customer`. A snapshot only records state at the moments it runs.
